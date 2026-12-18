@@ -1,85 +1,75 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# Goal status and verification ledger
+# 目标状态与验证台账
 
-> Three parts: (A) the e1000 driver, (B) finishing the lwIP port, (C) the DPDK-style rework. On top of
-> that the production checklist: SMP concurrency, long-term stability, fault injection, security, full
-> semantics, performance profiling, regression gating, observability. Every item below is checked
-> against the code and a measurement, and whatever wasn't done is written down as not done.
+> 三部分：(A) e1000 驱动，(B) 完成 lwIP 移植，(C) DPDK 风格改造。外加生产级清单：SMP 并发、长期稳定性、故障注入、安全、完整语义、性能剖析、回归门禁、可观测性。下面每一条都对着代码和实测核过，没做的就写成没做。
 
-## Milestone: four-source audit fix list —— all cleared
+## 里程碑：四源审计修复清单 —— 全部清零
 
-All six tiers cleared: P0 ×18 (including two convergence items that were reverted and redone: the TLB ACK fence —
-root cause of the 400M pause spins under TCG → capped at 100ms wall clock, measured 0 timeouts; and the AHCI
-per-request DMA buffer that replaced the lock spanning the sti window), P1 ×36, P2 ×8 (cross-core ABA
-isolation stack foreign_head, AHCI release barrier, QSBR 64 slots), P3 ×21, P4 ×8 (allocator host chaos
-test — which also caught a real MCB allocation-granularity bug; fc writeback content verification), P5 ×19.
-Verification after each change set: BUILD_EXIT=0 + GOLDEN PASS + QEMU ping 3 + 0 exceptions.
+六档全部清零：P0 ×18（含两条回退重做的收敛项：TLB ACK 栅栏——TCG 下 4 亿次暂停自旋的根因 → 按 100ms 墙钟封顶，实测 0 次超时；以及 AHCI 每请求 DMA 缓冲，取代了跨 sti 窗口握锁的写法），P1 ×36，P2 ×8（跨核 ABA 隔离栈 foreign_head、AHCI 释放栅栏、QSBR 64 槽），P3 ×21，P4 ×8（分配器宿主混沌测试——顺带抓到一个真实 MCB 分配粒度 bug；fc 回写内容校验），P5 ×19。每批改动后验证：BUILD_EXIT=0 + GOLDEN PASS + QEMU ping 3 + 0 异常。
 
-## Roadmap convergence
+## 路线图收敛
 
-| # | Roadmap item | Status |
+| # | 路线图项 | 状态 |
 |---|---|---|
-| #7 | FD inheritance (filedesc snapshot-style deep copy) | also confirmed two latent defects (rb_postorder_iter callback contract + exec FDMan release not nulling) |
-| #2 | proc lifecycle TOCTOU | ProcessAddThread re-check inside lock + reaper FDMan reclamation into lock (5 call sites closed) |
-| #6 | vsnprintf fuzz | ASAN host fuzz + real out-of-bounds read fix (NUL-terminated format string) |
-| — | fsync production activation | fclose + implicit dirty-page flush at process exit |
-| — | Sleep/timer wheel revived | PIT::Sleep dual mode (scheduler ready → real sleep) |
-| — | RX burst observability | rx_burst_avg (DPDK metric) |
-| — | Static analysis | clang --analyze 9 files + 2 defensive fixes (fc LRU double-advance + rbtree sibling guard) |
+| #7 | FD 继承（filedesc 快照式深拷贝） | 还确认了两个潜在缺陷（rb_postorder_iter 回调契约 + exec 释放 FDMan 后没置空） |
+| #2 | 进程生命周期 TOCTOU | 锁内重查 ProcessAddThread + 回收器 FDMan 释放移进锁内（5 个调用点堵上） |
+| #6 | vsnprintf 模糊测试 | ASAN 宿主 fuzz + 真修掉越界读（格式串补 NUL 结尾） |
+| — | fsync 生产化 | fclose + 进程退出时隐式刷脏页 |
+| — | 睡眠/定时轮复活 | PIT::Sleep 双模式（调度器就绪 → 真睡） |
+| — | RX 突发可观测 | rx_burst_avg（DPDK 指标） |
+| — | 静态分析 | clang --analyze 扫 9 个文件 + 2 处防御修复（fc LRU 双推进 + rbtree 兄弟守卫） |
 
-## A. e1000 driver —— done
+## A. e1000 驱动 —— 完成
 
-- 82574L (QEMU e1000e) complete driver: probe/reset/EEPROM MAC/dual ring 256/IRQ+polling dual mode
-- Bug-fix history: RDT ownership, _memcpy transposed order, GetPhysics in-page offset,
-  pbuf double free, PIT::Sleep hang during probe, early PIT busy-wait guard
-- Multi-core TX spinlock serialization + ring-full backoff
+- 82574L（QEMU e1000e）完整驱动：探测/复位/EEPROM 读 MAC/双环 256/中断+轮询双模式
+- 修过的 bug 史：RDT 归属、_memcpy 参数顺序颠倒、GetPhysics 页内偏移、pbuf 二次释放、探测期 PIT::Sleep 挂死、早期 PIT 忙等守卫
+- 多核 TX 自旋锁串行化 + 环满退避
 
-## B. lwIP porting —— done (production default: polling + copy path)
+## B. lwIP 移植 —— 完成（生产默认：轮询 + 拷贝路径）
 
-- End-to-end verification: DHCP lease (10.0.2.15), ICMP ping consecutive replies, multi-core TX flood 2.2-2.7k frames/s
-- Porting fixes: lwipopts (software checksum/alignment/pool), cc.h DIAG varargs chain fix,
-  sys_now monotonic milliseconds, ACD disabled (slirp ARP proxy), ip4addr_ntoa static-buffer pitfall
-- Network thread stack 32KB (16KB stack overflow = one of the deep root causes of all intermittent crashes)
+- 端到端验证：DHCP 拿到租约（10.0.2.15）、ICMP ping 连续回包、多核 TX 洪泛 2.2-2.7k 帧/秒
+- 移植修复：lwipopts（软件校验和/对齐/内存池）、cc.h DIAG 变参链修复、sys_now 单调毫秒、关掉 ACD（slirp 的 ARP 代理）、ip4addr_ntoa 静态缓冲的坑
+- 网络线程栈 32KB（16KB 栈溢出 = 所有间歇性崩溃的深层根因之一）
 
-## C. DPDK-lite —— base complete, two experimental items documented
+## C. DPDK-lite —— 底座完成，两项实验特性如实记录
 
-| DPDK concept | Status |
+| DPDK 概念 | 状态 |
 |---|---|
-| PMD polling | production path |
-| Multi-core TX concurrency | spinlock + 3-core flood verification |
-| Per-core private / lock-free | partial single RX queue (dual queue = MSI-X blocking item) |
-| Zero-copy RX | partial experimental (NET_ZEROCOPY=0): index back-derivation + double free fixed, still silent after first stat (suspects narrowed to 2 items, see dpdk-lite.md) |
-| Checksum offload / MSI-X | blocked on register-manual verification |
-| Stats/observability | counters + RTT P50/P90/P99 + stall self-diagnosis |
+| PMD 轮询 | 生产路径 |
+| 多核 TX 并发 | 自旋锁 + 3 核洪泛验证 |
+| 每核私有 / 无锁 | 部分：单 RX 队列（双队列 = 被 MSI-X 挡着） |
+| 零拷贝 RX | 部分实验（NET_ZEROCOPY=0）：索引反推 + 二次释放已修，第一个统计之后仍静默（怀疑范围缩到 2 项，见 dpdk-lite.md） |
+| 校验和卸载 / MSI-X | 被寄存器手册核实挡着 |
+| 统计/可观测 | 计数器 + RTT P50/P90/P99 + 停滞自诊断 |
 
-## Production-grade checklist item by item
+## 生产级清单逐项
 
-| Pillar | Status | Evidence |
+| 支柱 | 状态 | 证据 |
 |---|---|---|
-| SMP concurrency correctness | existing (SLUB/FC/sched multithreaded suites) + network multi-core stress + **110-item P0/P2 concurrency fixes all cleared** | tests/ + soak |
-| Long-term stability |(evidence) closing soak chain: 10/15/30min + 40min multi-segment all 0 assertions 0 exceptions 0 stalls; final 30min: tx=1.29M frames (82.7MB) sustained at 2429/s, ping=185 consecutive, loss=0; **re-tested after every milestone** | serial.log |
-| Fault injection | OOM/page allocation/disk errors (newly tested)/RX OOM injection all closed-loop | fc_reg + net injection |
-| Security audit | partial syscall entry audit ok, SECURITY.md ok, trust-bit model documented; fuzzing/defense-in-depth no | SECURITY.md |
-| Full semantics | writeback/dirty-page/fsync/OOM semantics audit (fc-semantics.md); permissions = trust bits (as-is) | fc-semantics.md |
-| Performance profiling | RTT percentiles + sched_bench real-kernel report (step/osc pass; pollute=real finding, shortwin=semantic mismatch) | scheduler.md |
-| Regression gating | three-tier gating: host CI + golden diff + QEMU network smoke | tests/ |
-| Observability | counters/rates/RTT/panic to serial/stall self-diagnosis | per-change verification |
+| SMP 并发正确性 | 已有（SLUB/FC/调度多线程套件）+ 网络多核压力 + **110 项 P0/P2 并发修复全部清零** | tests/ + 浸泡 |
+| 长期稳定性 | （证据）收尾浸泡链：10/15/30 分钟 + 40 分钟多段全部 0 断言 0 异常 0 停滞；最后 30 分钟：tx=1.29M 帧（82.7MB）持续 2429 帧/秒，ping=185 连发，丢包=0；**每个里程碑之后都重测** | serial.log |
+| 故障注入 | OOM/页分配/磁盘错误（新测）/RX OOM 注入全部闭环 | fc_reg + net 注入 |
+| 安全审计 | 部分：syscall 入口审计通过、SECURITY.md 就绪、信任位模型有文档；模糊测试/纵深防御没有 | SECURITY.md |
+| 完整语义 | 回写/脏页/fsync/OOM 语义审计（fc-semantics.md）；权限 = 信任位（现状如此） | fc-semantics.md |
+| 性能剖析 | RTT 百分位 + sched_bench 真内核报告（step/osc 过；pollute=真发现，shortwin=语义不匹配） | scheduler.md |
+| 回归门禁 | 三层门禁：宿主 CI + golden diff + QEMU 网络冒烟 | tests/ |
+| 可观测性 | 计数器/速率/RTT/panic 进串口/停滞自诊断 | 每次改动后验证 |
 
-## Remaining technical debt (by priority)
+## 剩余技术债（按优先级）
 
-| # | Debt | Status | Fix design |
+| # | 债 | 状态 | 修复设计 |
 |---|---|---|---|
-| 1 | pollute phase RIP multiplier residual variance | 3x convergence achieved (accumulator), full pass awaiting in-window instrumentation | numerator-side / phase-transition instrumentation |
-| 2 | exit reclamation path spinlock UAF | lock pairing converged (TOCTOU window closed); full cure still leaves proc refcounting | proc refcounting (cure) |
-| 3 | Zero-copy remaining suspects | see dpdk-lite.md (suspects narrowed to 2 items) | pbuf lifetime runtime tracking |
-| 4 | sched_bench shortwin sampling | switch-point sampling already online (stale docs fixed) | converged |
-| 5 | Checksum offload / MSI-X multi-queue | blocked on 82574 datasheet | implement after register verification |
-| 6 | Kernel vsnprintf deep hardening + fuzzing in depth | fuzz + out-of-bounds read fix ok | converged |
-| 7 | FD inheritance | fd_manager_dup ok (lock/OOM rollback included) | converged |
-| 8 | xHCI async IN path | sync path fixed; async via bounce/SG to be implemented (blocked on real-hardware verification) | per-page chained TRB extended to async |
-| 9 | Audit latest batch | High-risk 14 items: 11 fixed + 3 false positives; medium-risk 13 items: 6 fixed + 5 not applicable/already covered + allocator integration analysed (needs boot-order coordination) + delayed detection is by design (SLAB detects at refill, SLUB immediate); design debt analysed (semantics correct, the rename that caused a boot hang in testing was reverted, migration plan on record); hygiene 16 items: 15 closed (incl. 3 outdated claims: fb.cpp copy init / x86mem MIT added / libc line numbers pointed at wrong file) + 1 roadmap item (-Wno batched removal) | see the audit records |
+| 1 | pollute 阶段 RIP 乘数残差方差 | 3 倍收敛已达成（累加器），全过还差窗口内仪器 | 分子侧 / 阶段切换仪器 |
+| 2 | 退出回收路径自旋锁 UAF | 锁配对已收敛（TOCTOU 窗口堵上）；根治还差 proc 引用计数 | proc 引用计数（根治） |
+| 3 | 零拷贝剩余疑点 | 见 dpdk-lite.md（怀疑缩小到 2 项） | pbuf 生命周期运行期追踪 |
+| 4 | sched_bench shortwin 采样 | 切出点采样已上线（过时文档已修） | 已收敛 |
+| 5 | 校验和卸载 / MSI-X 多队列 | 被 82574 数据手册挡着 | 核实寄存器后实现 |
+| 6 | 内核 vsnprintf 深度加固 + 深入模糊测试 | fuzz + 越界读修复完成 | 已收敛 |
+| 7 | FD 继承 | fd_manager_dup 完成（含锁/OOM 回滚） | 已收敛 |
+| 8 | xHCI 异步 IN 路径 | 同步路径已修；异步走 bounce/SG 待做（被真机验证挡着） | 按页链式 TRB 扩到异步 |
+| 9 | 最新一轮审计 | 高风险 14 项：11 修 + 3 误报；中风险 13 项：6 修 + 5 不适用/已覆盖 + 分配器集成已分析（要等启动顺序配合）+ 延迟检测是设计如此（SLAB 补页时检测，SLUB 当场检测）；设计债已分析（语义正确，测试时导致启动挂死的改名已回退，迁移计划在案）；卫生 16 项：15 清零（含 3 条过时说法：fb.cpp 拷贝初始化 / x86mem 补 MIT / libc 行号指错文件）+ 1 项路线图（批量去 -Wno） | 见审计记录 |
 
 ## kmod / 整个内核组件化（本轮目标）—— 实测完成
 
@@ -275,7 +265,7 @@ Verification after each change set: BUILD_EXIT=0 + GOLDEN PASS + QEMU ping 3 + 0
 ### 当前目标（第 3 轮）：Setup 安装整个操作系统 + DOOM 极限压缩
 
 - Setup / OS 安装：
-  * 新 `res/scripts/build_os_pkg.py`：SKYOS1 容器 + 64KiB LZ4 block，
+  * 新 `tools/bin/build_os_pkg`：SKYOS1 容器 + 64KiB LZ4 block，
     18 entries（kernel/modules.saf/Limine/desktop.lua/libsky/9 个程序），
     `5,460,395 B`（raw `8,908,221 B`，压缩比 0.613）；`make os-pkg`
     自动 e2cp 到 `disk.img:/os.pkg`，`cm`/`ma` 末尾自动调用；
@@ -295,7 +285,7 @@ Verification after each change set: BUILD_EXIT=0 + GOLDEN PASS + QEMU ping 3 + 0
     LUT 直写 WM surface；固定 buffer 640KiB→65KiB，省 575KiB；
   * tiny 下 audio stub、wipe/save-load/screenshot/后屏禁用、全屏；
     16 位审计/static_assert，不动 fixed_t；
-  * `tools/wadtrim.py`：删 289 个音频 lump，`doom.wad 11,159,840 →
+  * `tools/tools/bin/wadtrim`：删 289 个音频 lump，`doom.wad 11,159,840 →
     9,071,551 B`（81.29%，省 1.99MiB），verify/audio_left=0；
     `--adpcm` IMA-ADPCM 4-bit：122 sfx `1,222,616→620,982 B`
     （3.93:1 vs 16-bit PCM / 1.97:1 vs DMX8）；
@@ -335,7 +325,7 @@ Verification after each change set: BUILD_EXIT=0 + GOLDEN PASS + QEMU ping 3 + 0
   * QEMU `kmod_smoke.ps1` PASS：`KMOD_SELFTEST PASS 13/13`、
     saf 55、boot load 40/40、`[kdll] dynlink ready`、
     `[dosvm] dynlink: inject ... rc=0`、boot load 2/2；
-  * QEMU `dosvm_trip_gate.py` PASS：`[dos] init` → syscall 212 装载
+  * QEMU `tools/bin/dosvm_trip_gate` PASS：`[dos] init` → syscall 212 装载
     `hello.com` → `[dosvm] trip OK: cpu=2 gen=1 trips=1`；
   * 期间修正了磁盘 `dos.elf` 与当前 `libsky.so` 的旧镜像不一致
     （重新 `e2cp` 后 DOS 客户端恢复正常）；`kernel/Makefile` 的 `.ko`
@@ -359,7 +349,7 @@ Verification after each change set: BUILD_EXIT=0 + GOLDEN PASS + QEMU ping 3 + 0
   时 cli/恢复 IF；包住 Alloc/EAlloc/Free 的临界区。用户 pagemap 不受影响。
   新增启动日志 `VMM: kernel_pagemap=%p phys=0x%lx` 方便后续解码。
 - 验证：kmod smoke PASS（13/13、desktop PROCESS）；
-  `client_churn_gate.py --cycles 5` C1..C6 全 PASS（5/5 spawn/exit、
+  `tools/bin/client_churn_gate --cycles 5` C1..C6 全 PASS（5/5 spawn/exit、
   0 STALL/#PF/OOM）；DOSVM trip PASS；额外 5 次 4-vCPU 35s 启动与
   3 次 2-vCPU 启动均 0 STALL、desktop ready、clients=3。
 - 文档：新增 `docs/kernel-pagemap-lock-stall.md`，docs/README 索引。
@@ -397,10 +387,10 @@ Verification after each change set: BUILD_EXIT=0 + GOLDEN PASS + QEMU ping 3 + 0
   .kmod_manifest/.in/.out，各自编译成独立 ET_REL .ko；内核镜像里
   __kbuiltin_desc_start == __kbuiltin_desc_end（零静态组件）。
 - 共享实现库：driver/FS/net/sched 实现仍编入 kernel，新增 132 项
-  kernel.component.v1 导出（构建期由 res/scripts/gen_component_exports.py
+  kernel.component.v1 导出（构建期由 tools/bin/gen_component_exports
   从组件 .ko 未定义符号生成 .kout 表）；
   内核总导出 195 项。
-- SAF：新增 res/scripts/make_modules_saf.py，把 38 组件 + 17 demo 共 55 个
+- SAF：新增 tools/bin/make_modules_saf，把 38 组件 + 17 demo 共 55 个
   .ko 打进 kernel/bin-x86_64/modules.saf；res/limine.conf 只剩
   module_path: boot():/boot/modules.saf。
 - 加载器：新增 kernel/src/arch/x86_64/kmod/saf.cpp（KmodSafIngest）；
@@ -435,7 +425,7 @@ Verification after each change set: BUILD_EXIT=0 + GOLDEN PASS + QEMU ping 3 + 0
 - 内核移除符号：`E1000`、`ext4_*`、`sys_fopen` 等为 0；内核导出 256 项
   （193 项 kernel.component.v1），SAF 56 个 .ko / 2,365,144 B。
 - 验证：`kmod_smoke.ps1` PASS（14/14、41/41、desktop PROCESS、0 STALL）；
-  `client_churn_gate.py --cycles 5` C1..C6 PASS；e1000 DHCP/ping PASS。
+  `tools/bin/client_churn_gate --cycles 5` C1..C6 PASS；e1000 DHCP/ping PASS。
 - 文档：更新 `docs/module-implementation-migration.md` 及
   kernel-build/components/dynlink/README 的迁移矩阵与计数。
 
@@ -788,7 +778,7 @@ Verification after each change set: BUILD_EXIT=0 + GOLDEN PASS + QEMU ping 3 + 0
 
 ### 第 34 轮：PIT 共享状态导出表就绪
 
-- 在 `gen_component_exports.py` 增加 PIT Tier0 共享量固定导出：
+- 在 `tools/bin/gen_component_exports` 增加 PIT Tier0 共享量固定导出：
   TicksSinceBoot/roughCount/MicroSecondOffset/Divisor/NonMusicDiv/
   Inited/freq/FreqAdder/TickHandle。
 - PIT 实现仍留 Tier0（迁移顺序重做未完成），但未来 time_pit.ko 所需的

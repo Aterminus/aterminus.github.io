@@ -1,98 +1,65 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# Memory subsystem
+# 内存子系统
 
-Source: `kernel/src/arch/x86_64/vmm/` (`vmm.cpp`, `vma.cpp`, `ua.cpp`), `kernel/src/mem/` (`pmm.cpp`,
-`heap.cpp`, `new.cpp`).
+源码：`kernel/src/arch/x86_64/vmm/`（`vmm.cpp`、`vma.cpp`、`ua.cpp`），`kernel/src/mem/`（`pmm.cpp`、`heap.cpp`、`new.cpp`）。
 
-## 1. Layering
+## 1. 分层
 
 ```text
-User-mode mmap / munmap  ← syscall 14/15
+用户态 mmap / munmap  ← syscall 14/15
         ↓
-VMA management (vma.cpp)         region abstraction, page-fault handling, extend/split
+VMA 管理（vma.cpp）         区域抽象、缺页处理、扩展/切分
         ↓
-VMM page tables (vmm.cpp)        4-level page tables (PML4→PDPT→PD→PT), huge-page mapping
+VMM 页表（vmm.cpp）         四级页表（PML4→PDPT→PD→PT）、大页映射
         ↓
-PMM (pmm.cpp)              physical page-frame allocation (sharded bitmap locks + per-CPU cache)
+PMM（pmm.cpp）              物理页框分配（分片位图锁 + per-CPU 缓存）
         ↓
-SLUB / SLAB (mem/heap)     small-object kernel heap kmalloc(16..1024B)
+SLUB / SLAB（mem/heap）    小对象内核堆 kmalloc(16..1024B)
 ```
 
-## 2. VMM: 4-level paging and huge pages
+## 2. VMM：四级分页与大页
 
-- `CONFIG_VMM_5LVL_MAP = 0`, so the running config is 4-level paging; the 5-level path is compiled
-  out. One bug worth knowing: `IsPM5LVL` once had its sense inverted, which made the user address
-  upper bound use 5-level constants. Both now use the 4-level bound.
-- 1 GB and 2 MB huge pages can be allocated and mapped.
-- Copy-on-Write: fork and shared mappings mark the PTE read-only with the COW bit; the first write
-  faults and gets a fresh page. The granularity is the catch: a 2 MB huge page is copied whole when
-  it faults, not split into 4 KB pages. Only 1 GB pages split, down to 2 MB. There is no
-  split-then-remerge; one of the older documents claimed there was.
-- A process's address space is separate from `kernel_pagemap`; each process PML4 copies the kernel
-  high-half entries.
-- `VMM::Alloc/EAlloc/Free` are the kernel-side allocation primitives. `sys_munmap` already frees a
-  VMA range partially, by length.
+- `CONFIG_VMM_5LVL_MAP = 0`，跑的配置是四级分页；五级路径被编掉了。有个 bug 值得记：`IsPM5LVL` 的极性一度写反，导致用户地址上界用的是五级常量。现在两处都用四级上界。
+- 1 GB 和 2 MB 大页能分配、能映射。
+- 写时复制：fork 和共享映射把 PTE 标成只读并置 COW 位，第一次写触发缺页，换一张新页。粒度是个坑：2 MB 大页缺页时整页复制，不拆成 4 KB；只有 1 GB 页会拆，拆到 2 MB。没有拆分后再合并，以前某篇文档说有的。
+- 进程地址空间和 `kernel_pagemap` 是分开的；每个进程的 PML4 都复制内核高半区表项。
+- `VMM::Alloc/EAlloc/Free` 是内核侧分配原语。`sys_munmap` 已经支持按长度部分释放一段 VMA。
 
 ## 3. TLB shootdown
 
-- Per-CPU batch contexts in `g_tlb_batch[MAX_CPU]`. Invalidations inside one critical section
-  accumulate; on commit each target CPU takes a single IPI.
-- If the batch overflows it degrades to one full flush, not a per-page fallback. An earlier doc
-  described it the other way.
-- `DestroyPM` waits for each remote shootdown queue to drain before releasing the pagemap. That wait
-  is the lite version: a spin cap plus logging. Per-CPU completion counting isn't implemented, so the
-  window is narrowed rather than closed.
-- Under the PCID path `cpus_with_tlb` only ever grows, so an invalidation is broadcast to every core
-  that has ever run this address space. That is the gap against the anti-IPI-storm ideal.
+- per-CPU 批量上下文在 `g_tlb_batch[MAX_CPU]`。同一个临界区里的失效会攒起来，提交时每个目标 CPU 只收一条 IPI。
+- 批量溢出时降级成一次整页表刷，不是逐页回退。早先的文档写反了。
+- `DestroyPM` 释放 pagemap 之前会等各远端的 shootdown 队列排空。这个等待是简版：自旋上限加日志。per-CPU 完成计数没做，所以窗口只是缩小，没有关上。
+- PCID 路径下 `cpus_with_tlb` 只增不减，一次失效会广播给所有曾经跑过这个地址空间的内核。这就是离「不制造 IPI 风暴」的理想还差的口气。
 
-## 4. PMM: physical pages
+## 4. PMM：物理页
 
-- The bitmap is sharded: each shard owns a 2 GiB window (`SHARD_PAGES`) with its own L1/L2/L3
-  summary words and its own lock, and the allocator walks shards round-robin. The old
-  "serialised by one global `pmm_lock`" description is stale: `pmm_lock` is only taken by the
-  slow path (capability/slow operations) and no longer serialises normal allocations. The
-  "lock-free bitmap with CAS" claim in an even older doc was also wrong; there is no CAS bitmap.
-- Each CPU keeps a small-page cache. Single-page requests that hit the cache never take a shard
-  lock. Huge pages (2MB/1GB) scan their shard under the shard locks.
-- The free path has basic protection for the per-CPU cache, and kernel/reserved regions are excluded
-  correctly at init.
+- 位图是分片的：每片管 2 GiB 窗口（`SHARD_PAGES`），各带自己的 L1/L2/L3 摘要字和锁，分配器轮询各片。旧文档里「一把全局 `pmm_lock` 串行化」的说法已经过时：`pmm_lock` 只在慢路径（能力/慢操作）里拿，不再串行化普通分配。更早的文档说的「CAS 无锁位图」也是错的，没有 CAS 位图。
+- 每个 CPU 带一个小页缓存。单页请求命中缓存就不碰分片锁。大页（2MB/1GB）在分片锁下扫描自己的片。
+- 释放路径对 per-CPU 缓存做了基本保护，初始化时内核/保留区排除是对的。
 
-## 5. SLUB / SLAB heap
+## 5. SLUB / SLAB 堆
 
-Boot order is strict: `PMM::Init() → VMM::Init() → SLAB::Init() → SLUB::InitKmalloc() →
-SLUB::SelfTest()`. A self-test failure prints `LastFailStage()` and falls back to SLAB.
+启动顺序是死的：`PMM::Init() → VMM::Init() → SLAB::Init() → SLUB::InitKmalloc() → SLUB::SelfTest()`。自检失败打 `LastFailStage()` 并退回 SLAB。
 
-- Size classes 16..1024B, per-CPU magazines, in-page free lists with an XOR cookie, a CAS Treiber
-  free stack.
-- `krealloc/kcalloc` check for overflow. SLUB's `Free` detects double frees (`inuse==0`) and rejects
-  them through `slab_fatal`; the SLAB side had the same guard first.
-- QSBR isn't here. Deferred reclamation belongs to the user allocator
-  `lib/stdc/allocator/allocator.c`; the kernel heap has no grace-period reclaim. An older doc
-  attributed it to the wrong subsystem.
+- 尺寸类 16..1024B，per-CPU magazine，页内空闲链带 XOR cookie，CAS Treiber 空闲栈。
+- `krealloc/kcalloc` 查溢出。SLUB 的 `Free` 能抓二次释放（`inuse==0`），经 `slab_fatal` 拒掉；SLAB 那边先有的同一个守卫。
+- QSBR 不在这儿。延迟回收属于用户态分配器 `lib/stdc/allocator/allocator.c`；内核堆没有宽限期回收。以前的文档把它记到了别的子系统头上。
 
-## 6. Hot primitives
+## 6. 热路径原语
 
-`ablib/arch/x86_64/x86mem/` provides multi-version `memcpy/memset/memmove/memcmp` (base, AVX, AVX2,
-picked by CPUID at boot). It comes from the third-party x86mem library; attribution is in the file
-headers.
+`ablib/arch/x86_64/x86mem/` 提供多版本 `memcpy/memset/memmove/memcmp`（base、AVX、AVX2，启动时按 CPUID 选）。来自第三方 x86mem 库，出处写在文件头里。
 
-## 7. VMA, page faults, user copies
+## 7. VMA、缺页、用户拷贝
 
-- `vma.cpp` tracks `[start, end)`, permissions and a red-black tree index. Page faults dispatch to
-  anonymous, file or CoW handling.
-- `ua.cpp` (`CopyToUser/CopyFromUser`) enforces the `MM_USER` check and the 4-level user-half upper
-  bound. Before that, user mode could read and write arbitrary physical memory through the
-  `0x800000000000+p` alias. Fixed.
-- When a CoW page faults on write, the COW bit decides: writing to a mapping that was forked
-  read-only allocates a new page.
+- `vma.cpp` 管 `[start, end)`、权限和红黑树索引。缺页派发到匿名页、文件页或 CoW。
+- `ua.cpp`（`CopyToUser/CopyFromUser`）强制 `MM_USER` 检查和四级用户半区上界。在这之前，用户态能经 `0x800000000000+p` 别名读写任意物理内存。已修。
+- CoW 页发生写缺页时看 COW 位：对一份 fork 出来的只读映射写入，就分配一张新页。
 
-## 8. Security state
+## 8. 安全状态
 
-- NX/W^X: EFER.NXE is set where CPUID allows. After the ELF load finishes, segments are tightened by
-  `p_flags` (non-writable loses W, non-executable gains NX). With NXE disabled the NX bit used to be
-  reserved and setting it raised #PF.
-- KASLR is the bootloader's alone (`-fPIE/-pie`), no kernel-side logic. After a build,
-  `make kaslr-check` confirms no 32-bit absolute relocations remain.
-- SMEP and SMAP are on. Kernel access to user buffers goes through the `ua.cpp` wrapper.
+- NX/W^X：CPUID 允许时置 EFER.NXE。ELF 装载完成后按 `p_flags` 收紧段权限（不可写的去掉 W，不可执行的加 NX）。NXE 没开的时候 NX 位是保留位，置上会吃 #PF。
+- KASLR 只归引导器管（`-fPIE/-pie`），内核侧没有逻辑。构建后 `make kaslr-check` 确认不残留 32 位绝对重定位。
+- SMEP 和 SMAP 开着。内核访问用户缓冲走 `ua.cpp` 的包装。

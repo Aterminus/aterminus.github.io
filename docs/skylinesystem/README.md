@@ -1,57 +1,59 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# SkylineSystem documentation
+# SkylineSystem 文档
 
-The root [README.md](../README.md) covers what the system is, how to build it and how to run it. This
-directory goes one level down: how the internals are put together, and why they were done that way.
+仓库根目录的 [README.md](../README.md) 讲系统是什么、怎么编、怎么跑。这个目录往下钻一层：内部是怎么搭起来的，以及为什么这么搭。
 
-Every claim here was checked against the sources under `kernel/`, not written as copy. Where a comment
-says `v3 FIX`, that area really did break once and the fix is the third attempt.
+这里的每条结论都对过 `kernel/` 下的源码，不是抄来的文案。注释里写着 `v3 FIX` 的地方，是真的坏过一次，修到第三回才对。
 
-## Documentation map
+## 文档地图
 
-| Document | Contents | Code it maps to |
+| 文档 | 内容 | 对应源码 |
 |---|---|---|
-| [architecture.md](./architecture.md) | Layering, directory layout, boot sequence from Limine to the first ELF | `kernel/src/arch/x86_64/init.cpp` |
-| [kernel-pagemap-lock-stall.md](./kernel-pagemap-lock-stall.md) | **Regression fix**: CPU 0 stuck in sys_load on kernel_pagemap->vma_lock; address decoding, IRQ/preemption root cause, KpmIrqGuard fix and churn/smoke/DOSVM verification | `kernel/src/arch/x86_64/vmm/vmm.cpp` |
-| [module-implementation-migration.md](./module-implementation-migration.md) | **Implementation files → .ko**: MCR manifests, cross-.ko symbol table, provider-first staging, 4K alignment, moved drivers/input matrix, verification | `kernel/modules/mcr/`, `kernel/Makefile`, `governance.cpp` |
-| [kernel-dynlink.md](./kernel-dynlink.md) | **Unified DynModule + modules.saf**: Tier 1/Tier 2 merged, 40 component .ko + 18 demo .ko in one SAF, DLL-style inject/eject/resolve (`kernel.dynlink.v1`), trusted component path, `kernel.component.v1` exports, dosvm .ko, compatibility and verification | `kernel/include/kmod/kdll.h`, `kernel/src/arch/x86_64/kmod/kdll.cpp`, `saf.cpp`, `kernel/Makefile`（构建期生成 `.kout` 导出表） |
-| [kernel-modules.md](./kernel-modules.md) | Tier 0 private-contract module ABI (`kmod`): `.in`/`.out`/manifest, ET_REL loader, topology graph, capability governance, transactional load and rollback, hot-replace (quiesce/epoch/watchdog), syscall boundary, seats, Tier 0 shared services (klib/sync/algo direct symbols plus versioned ops contracts) | `kernel/src/arch/x86_64/kmod/`, `kernel/include/kmod/` |
-| [kernel-components.md](./kernel-components.md) | Componentisation ledger: Tier 0 + component .ko model (`KCOMPONENT_*` -> .kmod_manifest/.in/.out), modules.saf loading, boot-by-topology mapping, component and contract inventory, migration status, remaining roadmap | `kernel/modules/x86_64/components/`, `kernel/include/kmod/kmod_component.h` |
-| [kernel-build.md](./kernel-build.md) | Build pipeline: Tier 0 + shared implementation library, 40 component .ko (`KMOD_COMPONENT_AS_KO`), 18 demo .ko, modules.saf packaging, `kernel.component.v1` exports, ISO layout, adding a component, verification gates | `Makefile`, `kernel/Makefile`, `res/scripts/make_modules_saf.py`, `kernel/include/kmod/` |
-| [lua-desktop.md](./lua-desktop.md) | Desktop Lua theme scripts on LuaJIT 2.1 (`lib/bin/luajit.so`): the `wallpaper` framebuffer variable (addr/width/height/pitch plus draw methods) and `sky.set_window_style`, Lua 5.1 syntax notes (`bit.*`), freestanding build flags, libc additions, QEMU screenshot/serial gate | `lib/luajit/`, `programs/desktop/lua_glue.cpp`, `programs/desktop/desktop.lua`, `lib/stdc/`, `tests/stdc/` |
-| [desktop-features.md](./desktop-features.md) | Setup installing the whole OS (SKYOS1/LZ4 package, mkdir syscall 22, `/mp/system` manifest), Settings and Lua themes, Notepad dialogs, WM z-order focus and minimise-keeps-maximise, child exit events (syscall 31), 64MB low-memory policy, AHCI/ext4 SMP fixes | `programs/installer/`, `programs/settings/`, `programs/notepad/`, `programs/desktop/`, `programs/PureDOOM/`, `lib/include/graphic/winstyle.h` |
-| [scheduler.md](./scheduler.md) | EEVDF placement (START_DEBIT, ±2S lag, weighted virtual deadline, avg-cap budget), AUTO/RIP/PMU progress feedback, wakeup preemption and latency counters, timer rearm + HPET fine clock, tick-gap/slow-syscall and stall diagnostics, load balancing | `kernel/src/arch/x86_64/schedule/` |
-| [pmu.md](./pmu.md) | Architectural PMU: CPUID.0AH decode, fixed-counter programming, per-CPU lazy init, self-test/fallback, host decode test | `kernel/src/arch/x86_64/pmu/`, `tests/pmu/` |
-| [memory.md](./memory.md) | 4-level page tables, huge pages and CoW, SLUB kernel heap, per-CPU caches, batched TLB shootdown, W^X | `kernel/src/arch/x86_64/vmm/`, `kernel/src/mem/` |
-| [smp.md](./smp.md) | AP bring-up, per-CPU data segment, GS base, XSave, SMAP/SMEP | `kernel/modules/x86_64/smp/smp.cpp` |
-| [syscall.md](./syscall.md) | Non-POSIX syscall ABI reference (base numbers 0-16, fixed contract 0..31 plus reserved debug slot 32) | `kernel/include/arch/x86_64/schedule/syscalln.h` |
-| [gui.md](./gui.md) | CPU-parallel software compositor (N-1 workers), window layers, cursor layer, SDF corners and shadows, known flaws | `programs/desktop/` |
-| [filesystems.md](./filesystems.md) | VFS / SAF / lwext4 / FAT, per-CPU file cache | `kernel/modules/common/fs/` |
-| [network.md](./network.md) | e1000 82574L driver and lwIP port (DHCP/ping/multi-core TX/statistics), port fix history and known boundaries | `kernel/modules/common/drivers/net/`, `kernel/include/lwip/` |
-| [dpdk-lite.md](./dpdk-lite.md) | DPDK-lite data-plane design (polling, zero-copy, offload, multi-queue) and the zero-copy audit | same as above |
-| [fc-semantics.md](./fc-semantics.md) | File-cache semantics audit (writeback, dirty pages, fsync, OOM, permissions) | `kernel/modules/common/fs/fc*.cpp` |
-| [goal-status.md](./goal-status.md) | Goal ledger (three-part goals, production checklist, six legacy debts) | — |
-| [puredoom.md](./puredoom.md) | PureDOOM userspace port: hook wiring (malloc/file/clock/getenv), 2x blit into the WM surface, known limits (no audio, no mouse) | `programs/PureDOOM/` |
-| [doom-extreme.md](./doom-extreme.md) | DOOM_TINY compression: framebuffer aliasing, dropping the RGBA copy (575KiB saved), audio stripped, WAD trimmed 11.16MB to 9.07MB, IMA-ADPCM tool at 3.93:1, running under 64MiB with zone=10, RP2040 comparison | `programs/PureDOOM/` |
-| [stability-report.md](./stability-report.md) | Long-run stability report with measured data (the 30-minute soak and friends) | — |
-| [stability-audit.md](./stability-audit.md) | Stability audit: fault injection and recovery paths | — |
-| [release.md](./release.md) | Release process: build/host/smoke/long-run gate matrix, version conventions | — |
-| [commit.md](./commit.md) | Commit message conventions | — |
-| [../SECURITY.md](../SECURITY.md) | Security status (architecture-level mechanisms, explicit boundaries, known risks) and how to report a vulnerability | — |
+| [architecture.md](./architecture.md) | 分层、目录结构，从 Limine 到第一个 ELF 的启动顺序 | `kernel/src/arch/x86_64/init.cpp` |
+| [kernel-pagemap-lock-stall.md](./kernel-pagemap-lock-stall.md) | **回归修复**：CPU 0 卡在 sys_load 的 kernel_pagemap->vma_lock；地址解码、IRQ/抢占根因、KpmIrqGuard 修复与 churn/smoke/DOSVM 验证 | `kernel/src/arch/x86_64/vmm/vmm.cpp` |
+| [module-implementation-migration.md](./module-implementation-migration.md) | **实现文件 → .ko**：MCR manifest、跨 `.ko` 符号表、provider 优先的分级装载、4K 对齐、搬走的驱动/输入矩阵、验证 | `kernel/modules/mcr/`、`kernel/Makefile`、`governance.cpp` |
+| [kernel-dynlink.md](./kernel-dynlink.md) | **统一 DynModule + modules.saf**：Tier 1/Tier 2 合并，40 个组件 `.ko` + 18 个 demo `.ko` 打进一个 SAF，DLL 式注入/弹出/解析（`kernel.dynlink.v1`）、可信组件路径、`kernel.component.v1` 导出、dosvm `.ko`、兼容性与验证 | `kernel/include/kmod/kdll.h`、`kernel/src/arch/x86_64/kmod/kdll.cpp`、`saf.cpp`、`kernel/Makefile`（构建期生成 `.kout` 导出表） |
+| [kernel-modules.md](./kernel-modules.md) | Tier 0 私有契约模块 ABI（`kmod`）：`.in`/`.out`/manifest、ET_REL 装载器、拓扑图、能力治理、事务化加载与回滚、热替换（quiesce/epoch/watchdog）、syscall 边界、座位（seat）、Tier 0 共享服务（klib/sync/algo 直接符号加版本化 ops 契约） | `kernel/src/arch/x86_64/kmod/`、`kernel/include/kmod/` |
+| [kernel-components.md](./kernel-components.md) | 组件化台账：Tier 0 + 组件 `.ko` 模型（`KCOMPONENT_*` → `.kmod_manifest`/`.in`/`.out`）、modules.saf 加载、按拓扑的启动映射、组件与契约清单、迁移状态、剩余路线图 | `kernel/modules/x86_64/components/`、`kernel/include/kmod/kmod_component.h` |
+| [kernel-build.md](./kernel-build.md) | 构建流水线：Tier 0 + 共享实现库、40 个组件 `.ko`（`KMOD_COMPONENT_AS_KO`）、18 个 demo `.ko`、modules.saf 打包、`kernel.component.v1` 导出、ISO 布局、新增组件步骤、验证门禁 | `Makefile`、`kernel/Makefile`、`tools/make_modules_saf.c`、`kernel/include/kmod/` |
+| [lua-desktop.md](./lua-desktop.md) | LuaJIT 2.1（`lib/bin/luajit.so`）上的桌面 Lua 主题脚本：`wallpaper` framebuffer 变量（addr/width/height/pitch 及绘制方法）、`sky.set_window_style`、Lua 5.1 语法注意点（`bit.*`）、freestanding 构建参数、libc 增补、QEMU 截图/串口门禁 | `lib/luajit/`、`programs/desktop/lua_glue.cpp`、`programs/desktop/desktop.lua`、`lib/stdc/`、`tests/stdc/` |
+| [desktop-features.md](./desktop-features.md) | Setup 安装整套系统（SKYOS1/LZ4 包、mkdir syscall 22、`/mp/system` manifest）、Settings 与 Lua 主题、Notepad 对话框、WM z 序焦点与最小化保留最大化、子进程退出事件（syscall 31）、64MB 低内存策略、AHCI/ext4 SMP 修复 | `programs/installer/`、`programs/settings/`、`programs/notepad/`、`programs/desktop/`、`programs/PureDOOM/`、`lib/include/graphic/winstyle.h` |
+| [scheduler.md](./scheduler.md) | EEVDF 放置（START_DEBIT、±2S lag、加权虚拟截止期、avg-cap 预算）、AUTO/RIP/PMU 进度反馈、唤醒抢占与延迟计数器、定时器重装 + HPET 细粒度时钟、tick 空档/慢 syscall 与停滞诊断、负载均衡 | `kernel/src/arch/x86_64/schedule/` |
+| [pmu.md](./pmu.md) | 架构 PMU：CPUID.0AH 解码、固定计数器编程、per-CPU 延迟初始化、自检/回退、宿主机解码测试 | `kernel/src/arch/x86_64/pmu/`、`tests/pmu/` |
+| [memory.md](./memory.md) | 四级页表、大页与 CoW、SLUB 内核堆、per-CPU 缓存、批量 TLB shootdown、W^X | `kernel/src/arch/x86_64/vmm/`、`kernel/src/mem/` |
+| [smp.md](./smp.md) | AP 拉起、per-CPU 数据段、GS 基址、XSave、SMAP/SMEP | `kernel/modules/x86_64/smp/smp.cpp` |
+| [syscall.md](./syscall.md) | 非 POSIX 系统调用 ABI 参考（基础编号 0-16，固定契约 0..31 加保留调试槽 32） | `kernel/include/arch/x86_64/schedule/syscalln.h` |
+| [gui.md](./gui.md) | CPU 并行软件合成器（N-1 个工作线程）、窗口图层、光标图层、SDF 圆角与阴影、已知缺陷 | `programs/desktop/` |
+| [filesystems.md](./filesystems.md) | VFS / SAF / lwext4 / FAT、per-CPU 文件缓存 | `kernel/modules/common/fs/` |
+| [network.md](./network.md) | e1000 82574L 驱动与 lwIP 移植（DHCP/ping/多核发送/统计）、移植修复历史与已知边界 | `kernel/modules/common/drivers/net/`、`kernel/include/lwip/` |
+| [dpdk-lite.md](./dpdk-lite.md) | DPDK-lite 数据面设计（轮询、零拷贝、offload、多队列）与零拷贝审计 | 同上 |
+| [fc-semantics.md](./fc-semantics.md) | 文件缓存语义审计（回写、脏页、fsync、OOM、权限） | `kernel/modules/common/fs/fc*.cpp` |
+| [fc-block-cache-design.md](./fc-block-cache-design.md) | 块级缓存设计（审计设计债 #5）：16B 复合键、逐块命中与提升、双轨共存 | `kernel/modules/common/fs/fc*.cpp`、`tests/fc/regression.cpp` |
+| [fc-nn.md](./fc-nn.md) | FC-NN 自适应策略：频率头与预算头、Q7 定点推理、在线 logits 偏置学习、空闲页护栏 | `kernel/include/kmod/contracts/fc_nn.h`、`kernel/modules/common/fs/fc_idle.cpp`、`tools/gen_fc_nn.c` |
+| [goal-status.md](./goal-status.md) | 目标台账（三段式目标、生产清单、六项遗留债务） | — |
+| [puredoom.md](./puredoom.md) | PureDOOM 用户态移植：钩子接线（malloc/file/clock/getenv）、2x 拷贝进 WM surface、已知限制（无音频、无鼠标） | `programs/PureDOOM/` |
+| [doom-extreme.md](./doom-extreme.md) | DOOM_TINY 压缩：帧缓冲别名、去掉 RGBA 副本（省 575KiB）、裁音频、WAD 从 11.16MB 裁到 9.07MB、IMA-ADPCM 工具 3.93:1、zone=10 下跑在 64MiB 内、RP2040 对比 | `programs/PureDOOM/` |
+| [stability-report.md](./stability-report.md) | 带实测数据的长跑稳定性报告（30 分钟浸泡测试等） | — |
+| [stability-audit.md](./stability-audit.md) | 稳定性复核：故障注入与恢复路径 | — |
+| [release.md](./release.md) | 发布流程：构建/主机/冒烟/长跑门禁矩阵、版本约定 | — |
+| [commit.md](./commit.md) | 提交信息约定 | — |
+| [debug-hang-2026-10-11.md](./debug-hang-2026-10-11.md) | 整机卡死调试报告（2026-10-11，WSL + QEMU）：现象、定位过程与根因 | — |
+| [dosvm.md](./dosvm.md) | DOS 虚拟机：单核可逆退出 IA-32e，在桌面窗口跑 16 位程序，INT 21h/10h/16h 与经宿主 VFS 的文件 I/O | `kernel/modules/x86_64/dosvm/` |
+| [dynamic-clients-plan.md](./dynamic-clients-plan.md) | 客户端动态链接的卡点（0x400000 固定协议页与 `-pie` 冲突）与下一步 | `programs/desktop/loader.cpp`、`lib/include/graphic/winstyle.h`、`kernel/src/elf/elf_dyn.cpp` |
+| [dynamic-linking-plan.md](./dynamic-linking-plan.md) | 共享库动态链接的实施方案与进度：加载器、重定位、符号可见性、分阶段落地 | `kernel/src/elf/elf_dyn.cpp`、`programs/Makefile` |
+| [input-fixes.md](./input-fixes.md) | 输入链路修复：鼠标第 9 位符号位、PS/2 键盘丢键 | `kernel/modules/common/drivers/mouse/x86/`、`kernel/modules/common/drivers/keyboard/x86/` |
+| [memory-optimization.md](./memory-optimization.md) | 把系统压进 64 MiB 的逐项记录：字体 30 MiB、页缓存、堆与栈的取舍 | `lib/stdc/allocator/`、`kernel/src/mem/`、`programs/desktop/main.cpp` |
+| [oom-and-tlb-fix.md](./oom-and-tlb-fix.md) | PMM OOM 与 TLB shootdown 超时：同一个根因 | `kernel/src/mem/pmm.cpp`、`kernel/src/arch/x86_64/vmm/vmm.cpp` |
+| [pmm-boot-fix.md](./pmm-boot-fix.md) | 启动卡死在 VMM 初始化：根因分析与修复 | `kernel/src/mem/pmm.cpp`、`kernel/src/arch/x86_64/vmm/vmm.cpp` |
+| [xhci-roadmap.md](./xhci-roadmap.md) | xHCI 枚举深度（审计 C12）：集线器、HID 描述符、EP0 最大包长 | `kernel/modules/common/drivers/usb/xhci.cpp` |
+| [../SECURITY.md](../SECURITY.md) | 安全状态（架构级机制、明确的边界、已知风险）以及怎么上报漏洞 | — |
 
-## Design choices
+## 设计取舍
 
-SkylineSystem doesn't follow the POSIX/Linux ABI. Interfaces are designed from "what a modern desktop
-kernel needs", which leads to a few trade-offs that come up over and over:
+SkylineSystem 不跟 POSIX/Linux ABI 走。接口是按「现代桌面内核需要什么」设计的，由此带来几处反复出现的取舍：
 
-* One architecture, done properly. x86_64 only. aarch64/RISC-V/LoongArch have build parameters and
-  nothing else; the ports don't exist.
-* Mechanism in the kernel, policy in userspace. Window decorations, compositing policy and the shell
-  live in userspace. The kernel exposes shared frames, threads and sysinfo, and stops there.
-* Compositing is never blocked by a spinning client. A `for(;;)` loop in userspace doesn't stall the
-  mouse or the screen, mostly because the cursor has its own layer and the compositor doesn't depend on
-  client progress. The scheduler's execution-progress feedback (default AUTO: PMU when available,
-  otherwise off; RIP only when explicitly set) only changes slice length, nothing more (scheduler.md
-  spells out what it does *not* do).
+* **只做一个架构，但做透。** 只支持 x86_64。aarch64/RISC-V/LoongArch 只有构建参数，移植并不存在。
+* **机制在内核，策略在用户态。** 窗口装饰、合成策略和 shell 都在用户态。内核提供共享帧、线程和 sysinfo，到此为止。
+* **合成永远不会被转圈等待的客户端卡住。** 用户态一个 `for(;;)` 死循环不会拖住鼠标和屏幕，主要靠光标有自己的图层、合成器也不依赖客户端进度。调度器的执行进度反馈（默认 AUTO：有 PMU 就用 PMU，没有就关掉；RIP 只在显式设置时启用）只改时间片长度，别的什么都不动（`scheduler.md` 里写清了它**不做**什么）。

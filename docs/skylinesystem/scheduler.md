@@ -1,404 +1,191 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# Scheduler: EEVDF placement, progress feedback, and timer/wakeup latency
+# 调度器：EEVDF 放置、进度反馈与定时器/唤醒延迟
 
-Source: `kernel/src/arch/x86_64/schedule/sched.cpp`, `task.cpp`, `timer.cpp`, `syscall/`.
+源码：`kernel/src/arch/x86_64/schedule/sched.cpp`、`task.cpp`、`timer.cpp`、`syscall/`。
 
-This describes what the scheduler does, and — where it matters — what it deliberately doesn't.
+这篇写调度器实际在做什么，以及在要紧的地方，它刻意**不**做什么。
 
-## 1. Structure
+## 1. 结构
 
-Each CPU has a red-black tree run queue keyed by virtual deadline. On enqueue,
-`deadline = vruntime + slice × 1024 / weight` (the base slice is fixed wall-clock; weight only scales
-the *virtual* deadline, as in Linux EEVDF). Since the offset is weight-dependent, deadline order is no
-longer vruntime order: higher-weight threads get earlier virtual deadlines and are selected more often.
-Nodes carry a `min_vruntime_subtree` augmentation, and the comparison points prefetch (`PREFETCH_R`).
+每个 CPU 一棵红黑树运行队列，按虚拟截止期排序。入队时 `deadline = vruntime + slice × 1024 / weight`（基础时间片是固定墙钟时间；权重只缩放**虚拟**截止期，跟 Linux EEVDF 一样）。偏移跟权重走，所以截止期序不再是 vruntime 序：高权重线程拿更早的虚拟截止期，被选中的次数更多。节点带 `min_vruntime_subtree` 增广，比较时先预取（`PREFETCH_R`）。
 
-Placement is the full EEVDF `place_entity` shape and no longer clamps vruntime to the average:
+放置用的是完整 EEVDF 的 `place_entity` 形状，不再把 vruntime 往均值上钳：
 
-- new entity: START_DEBIT — `vruntime = avg + slice × 1024 / weight`;
-- wake after sleep: restore the saved weighted lag, symmetrically clamped to ±2 × slice;
-- continuously runnable / migrated: clamp lag to ±2 × slice on both sides. The lagging side bounds
-  accumulated credit; the leading side bounds how far a low-weight thread can run ahead (otherwise it
-  can stay ineligible for a long time — fatal if it holds a lock another CPU is spinning on).
+- 新实体：START_DEBIT —— `vruntime = avg + slice × 1024 / weight`；
+- 睡醒：恢复保存的加权 lag，对称钳到 ±2 × slice；
+- 持续可运行 / 迁移：lag 两边都钳到 ±2 × slice。落后那边限制攒下的额度；领先那边限制低权重线程能跑到多前（不然它会长时间没资格被选——如果它正握着别的核在自旋等的锁，这是要命的）。
 
-`vruntime` advances by real elapsed milliseconds × 1024 / weight, and `avg_vruntime` advances at the
-load-weighted rate.
+`vruntime` 按真实经过的毫秒数 × 1024 / weight 推进，`avg_vruntime` 按负载加权的速率推进。
 
-`Pick()` takes the earliest virtual deadline among eligible entities (`vruntime <= avg_vruntime`),
-falling back to the earliest deadline when none is eligible.
+`Pick()` 在有资格的实体（`vruntime <= avg_vruntime`）里取虚拟截止期最早的；一个都没有时退到全场截止期最早的那个。
 
-## 2. Progress feedback (default: AUTO → PMU if present, else off)
+## 2. 进度反馈（默认 AUTO → 有 PMU 就用，没有就关）
 
-`sched_feedback_mode` defaults to AUTO: mode 2 (PMU) when the PMU is available, otherwise mode 0
-(pure EEVDF). Stock QEMU/TCG exposes no PMU and therefore runs pure EEVDF; the patched QEMU 8.2.2
-TCG model in `tests/pmu/` exercises mode 2 without real hardware. RIP is mode 1 and only used when
-explicitly forced.
+`sched_feedback_mode` 默认 AUTO：PMU 可用就是模式 2（PMU），否则模式 0（纯 EEVDF）。原版 QEMU/TCG 不暴露 PMU，所以跑的是纯 EEVDF；`tests/pmu/` 里打过补丁的 QEMU 8.2.2 TCG 模型在没有硬件的情况下练模式 2。RIP 是模式 1，只在显式强制时才用。
 
-Why not RIP by default: a DOOM A/B on the same ISO measured 33.96 FPS with RIP vs 33.84 FPS without
-(0.35%, inside run-to-run noise), and the model's p99 wake latency differed by one tick. `tests/sched`
-SCENARIO 10 (4 busy + 1 interactive) likewise shows RIP feedback moving the worst-case wake latency by
-roughly one tick with essentially identical p50/p99 and switch counts. The feedback path stays for
-experimentation, but it is not enabled by default: RIP remains a weak proxy for progress; AUTO resolves
-to PMU when present and to off otherwise, and mode 2 exists to give the same machinery a real signal.
+为什么默认不用 RIP：同一张 ISO 上跑 DOOM A/B，开 RIP 33.96 FPS，不开 33.84 FPS（差 0.35%，在轮间噪声里），模型里 p99 唤醒延迟差一个 tick。`tests/sched` 的 SCENARIO 10（4 忙 + 1 交互）同样显示 RIP 反馈只把最坏唤醒延迟挪了约一个 tick，p50/p99 和切换次数基本一样。反馈路径留着做实验，但默认不开：RIP 当进度代理太弱；AUTO 有 PMU 就解析成 PMU，没有就关；模式 2 的存在是为了给同一套机制一个真信号。
 
-Mode can be changed at runtime through syscall 32 (`sched_ctl`, slot 32) or at boot from an optional
-`/mp/sched.mode` file: the `hw` boot probe reads the first line (0..3), applies it, and logs
-`[hw] sched.mode=... -> resolved=...` plus the kernel's `[sched] feedback mode old -> new`. Editing
-that one file on `disk.img` is enough for an A/B on the same ISO; no kernel rebuild.
+模式可以在运行期经 syscall 32（`sched_ctl`，槽 32）改，也可以在启动时用可选的 `/mp/sched.mode` 文件：`hw` 启动探针读第一行（0..3）套上去，打 `[hw] sched.mode=... -> resolved=...` 和内核的 `[sched] feedback mode old -> new`。同一张 ISO 做 A/B 只要改 `disk.img` 里这一个文件，不用重编内核。
 
-- **1 = RIP delta** (legacy): samples RIP movement between ticks. RIP delta measures code-position
-  movement, not work — a tight compute loop and a spin loop look identical.
-- **2 = PMU retired instructions**: reads `IA32_FIXED_CTR0` (CPUID.0AH fixed counter 0); an explicit
-  mode-2 request resolves to mode 1 (RIP) when the PMU is unavailable. AUTO never selects RIP.
-  See §2b.
-- **3 = AUTO** (default): resolve to 2 when the PMU is available, otherwise 0. `SetMode(0/1/2)`
-  overrides it; `SetMode(3)` restores automatic.
+- **1 = RIP 增量**（老路）：采样两次 tick 之间 RIP 动了多少。RIP 增量量的是代码位置变化，不是干活——一个紧计算循环和一个自旋循环长得一样。
+- **2 = PMU 退休指令数**：读 `IA32_FIXED_CTR0`（CPUID.0AH 固定计数器 0）；PMU 不可用时显式模式 2 请求解析成模式 1（RIP）。AUTO 从不选 RIP。见 §2b。
+- **3 = AUTO**（默认）：PMU 可用解析成 2，否则 0。`SetMode(0/1/2)` 覆盖它；`SetMode(3)` 恢复自动。
 
-When enabled, samples go through a Q10 fixed-point dual-channel EWMA, producing a fast/slow
-multiplier `mult` clamped to [0.25x, 2.5x] plus a signed correction `adj` of ±4 ticks. Together they
-set the thread's slice length:
+开着的时候，采样经一条 Q10 定点双通道 EWMA，产出快/慢乘数 `mult`（钳在 [0.25x, 2.5x]）加一个带符号修正 `adj`（±4 tick）。两者一起定线程的时间片长度：
 
 ```text
 eff_quantum = (base × fused_mult >> 10) + adj
 ```
 
-That value is used in exactly one place: the LAPIC oneshot timer duration, the `get_dynamic_quantum()`
-call site in `sched.cpp`.
+这个值只用在一个地方：LAPIC oneshot 定时器的时长，即 `sched.cpp` 里 `get_dynamic_quantum()` 的调用点。
 
-What it does not touch:
+它不碰的东西：
 
-- `Pick()` never sees `mult` or `adj`; selection stays deadline-decided, and the feedback never
-  enters the accounting path.
-- `vruntime` is charged by real time and is not scaled by the multiplier.
-- So the feedback shapes preemption rhythm and interrupt latency — busy-waiting threads get
-  interrupted more often, progressing threads get longer uninterrupted runs — and does not change CPU
-  share. Fairness stays with vruntime.
+- `Pick()` 根本看不到 `mult` 和 `adj`；选择仍由截止期决定，反馈从不进记账路径。
+- `vruntime` 按真实时间记，不被乘数缩放。
+- 所以反馈调的是抢占节奏和中断延迟——忙等的线程被打断得更勤，在推进的线程能连续多跑一会儿——不改 CPU 份额。公平性归 vruntime 管。
 
-### 2b. PMU signal (mode 2)
+### 2b. PMU 信号（模式 2）
 
-`kernel/src/arch/x86_64/pmu/pmu.cpp` programs fixed counter 0 per logical CPU:
+`kernel/src/arch/x86_64/pmu/pmu.cpp` 按逻辑 CPU 编程固定计数器 0：
 
-- detect with CPUID.0AH (version, fixed-counter count, and fixed counter 0 = instructions retired);
-- `IA32_FIXED_CTR_CTRL = 0b11` (OS+User), `IA32_PERF_GLOBAL_CTRL |= 1<<32`, reset `IA32_FIXED_CTR0`;
-- lazy per-CPU init on first use; a boot self-test runs a known loop and disables the PMU if the
-  counter does not advance (some virtualized/TCG setups advertise the leaf but do not count).
+- 用 CPUID.0AH 检测（版本、固定计数器个数、固定计数器 0 = 退休指令数）；
+- `IA32_FIXED_CTR_CTRL = 0b11`（OS+User），`IA32_PERF_GLOBAL_CTRL |= 1<<32`，复位 `IA32_FIXED_CTR0`；
+- 第一次用时懒初始化 per-CPU；启动自检跑一段已知循环，计数器不走就禁用 PMU（有些虚拟化/TCG 环境宣称有这个叶但不计数）。
 
-The scheduler snapshots the counter at dispatch and diffs at switch-out; a thread cannot migrate
-inside a slice, so both reads come from the same per-CPU counter. Known bias: interrupt and kernel
-instructions executed during the slice are charged to the running thread.
+调度器在派发时快照计数器、切出时做差；一个线程在时间片内不能迁移，所以两次读来自同一个 per-CPU 计数器。已知偏差：时间片里执行的中断和内核指令都记在正在跑的线程头上。
 
-### 2c. Wakeup preemption
+### 2c. 唤醒抢占
 
-`TriggerPreempt()` requests preemption when a woken thread should beat the current one. Remote CPUs
-get a `SCHED_VEC` IPI immediately; a same-CPU request sets `need_resched` and is consumed at the next
-timer tick — unless `CheckPreempt()` runs first. It is now called on syscall exit (after the handler
-has released its locks), so a mutex unlock inside a syscall preempts the unlocker before returning to
-user mode instead of waiting up to a full quantum.
+`TriggerPreempt()` 在一个刚醒的线程该压过当前线程时请求抢占。远端 CPU 立刻收一条 `SCHED_VEC` IPI；同 CPU 的请求置 `need_resched`，等下一个 timer tick 消费——除非 `CheckPreempt()` 先跑。现在它在 syscall 退出时被调（处理函数已经放完锁之后），所以 syscall 里的一次 mutex 解锁会在解锁者回到用户态之前就抢占它，而不是干等一整个时间片。
 
-The desktop `[perf]` line reports `preempt=req/fires/self/ipi/consumed/tick` (syscall 32 ops 4..9),
-`wake=<avg_us>/<max_us>` (ops 10..12), and `ipi=<avg_us>/<max_us>` (ops 13..15), all TSC cycles
-converted with the desktop's TSC-per-ms. Desktop and DOOM runs both measured `wake` at **4–5 µs
-average / ~190 µs max** with ~1.3k same-CPU requests, 0 `CheckPreempt` self-IPIs, and consumption by
-`Switch` or the PIT tick's `Yield` in the same scheduler/timer call. Real cross-CPU preempt IPIs were
-absent from both workloads, so `hw` injects one diagnostic `SCHED_VEC` into CPUs 1..3 at boot
-(`sched_ctl` op 16, trusted only, then op 18 resets the IPI-latency counters); the measured IPI-to-`Switch`
-latency was **113 µs average / 212 µs max**. `CheckPreempt` remains a fallback for syscall-context
-wakeups.
+桌面的 `[perf]` 行报 `preempt=req/fires/self/ipi/consumed/tick`（syscall 32 op 4..9）、`wake=<avg_us>/<max_us>`（op 10..12）、`ipi=<avg_us>/<max_us>`（op 13..15），全是 TSC 周期按桌面的 TSC-per-ms 换算的。桌面和 DOOM 两种负载实测 `wake` 都是**平均 4–5 µs / 最大约 190 µs**，同 CPU 请求约 1.3k 次，`CheckPreempt` 自发 IPI 0 次，消费都发生在同一次调度/定时调用里的 `Switch` 或 PIT tick 的 `Yield`。两个负载都没出现真正的跨 CPU 抢占 IPI，所以 `hw` 在启动时往 CPU 1..3 各注一条诊断 `SCHED_VEC`（`sched_ctl` op 16，仅可信，随后 op 18 清 IPI 延迟计数）；量到的 IPI 到 `Switch` 延迟是**平均 113 µs / 最大 212 µs**。`CheckPreempt` 仍然是 syscall 上下文唤醒的兜底。
 
-The desktop cursor thread (2 ms absolute period) additionally measures how late it actually resumes
-(`t1 − due`, including the yield top-up) and reports `cursor=<avg_us>/<max_us>` in `[perf]`; a second
-pair `csleep=<avg_us>/<max_us>` records only the sleep return relative to `due`, splitting
-"timer woke late" from "yield took long". The first split measured `csleep` at ~0.85 ms of a ~1.3 ms
-total, so the timer clock, not the yield path, dominated.
+桌面光标线程（绝对周期 2 ms）另外量它实际晚了多少才被唤醒（`t1 − due`，含 yield 补的那段），在 `[perf]` 里报 `cursor=<avg_us>/<max_us>`；第二对 `csleep=<avg_us>/<max_us>` 只记相对 `due` 的睡眠返段，把「定时器醒晚了」和「yield 拖久了」拆开。第一次拆分量到 `csleep` 在约 1.3 ms 总延迟里占约 0.85 ms，所以拖后腿的是定时器时钟，不是 yield 路径。
 
-The timer wheel and `Sleep` now use `PIT::FineMS()`: HPET nanoseconds / 1e6 when HPET is available,
-falling back to the PIT millisecond clock. `vruntime` accounting still uses `TimeSinceBootMS()`. With
-the fine clock, `csleep` fell to **~0.58 ms** and `cursor` to **~0.81 ms** (max ~10 ms). The remaining
-floor is the 1 ms quantization of the timer-wheel deadlines.
+定时轮和 `Sleep` 现在用 `PIT::FineMS()`：有 HPET 就是 HPET 纳秒 / 1e6，没有就退回 PIT 毫秒钟。`vruntime` 记账仍用 `TimeSinceBootMS()`。换成细钟后 `csleep` 降到**约 0.58 ms**，`cursor` 降到**约 0.81 ms**（最大约 10 ms）。剩下的地板是定时轮截止期的 1 ms 量化。
 
-Thread placement was tested as a tail-latency fix: letting the kernel pick the least-loaded CPU for
-the cursor thread (`sys_thread_launch` hint `UINT64_MAX`) made the DOOM-loaded average worse
-(~2.2 ms vs ~1.2 ms with the fixed CPU 0 placement), while the ~140 ms maximum stayed. The spikes are
-the timer wake itself being delayed by long kernel/interrupt-masked sections, not by CPU choice, so
-the fixed placement is kept.
+线程放置作为尾延迟修法试过：让内核给光标线程挑最闲的 CPU（`sys_thread_launch` hint 传 `UINT64_MAX`），DOOM 负载下平均延迟反而更差（约 2.2 ms，固定 CPU 0 是约 1.2 ms），约 140 ms 的最大值也还在。尖刺是定时器唤醒本身被长内核段/关中断段耽误，不是选核的问题，所以保留固定放置。
 
-`[perf]` also reports `tgap=<avg_us>/<max_us>`: the interval between consecutive entries to
-`Schedule::Switch` on a CPU (syscall 32 ops 19..21, microseconds; op 22 resets it — trusted only — so
-the boot phase does not pollute the maximum). It separates "timer wheel could not run because
-interrupts stayed disabled" (large `tgap`) from "flag/timer fired but the thread was not picked"
-(normal `tgap` with large `csleep`).
+`[perf]` 还报 `tgap=<avg_us>/<max_us>`：一个 CPU 上相邻两次进 `Schedule::Switch` 的间隔（syscall 32 op 19..21，微秒；op 22 清零——仅可信——免得启动阶段污染最大值）。它把「中断一直关着，定时轮没机会跑」（`tgap` 大）和「标志/定时器都到了，但线程没被选中」（`tgap` 正常而 `csleep` 大）分开。
 
-`syscall_entry` runs every syscall with `cli`, so a long syscall masks timer interrupts just like a
-long kernel lock section. `sched_ctl` op 23 and `[syscall] slow nr=...` log syscalls over 5 ms
-(`[perf]` shows the count as `sslow=`). An idle boot recorded:
-`nr=2 (fread) 273 ms`, `nr=12 (load) 124 ms`, `nr=0 (fopen) 11 ms`, `nr=21 (dev_mmap) 8 ms`;
-`nr=28 (sleep)` appears long because the measurement includes the requested sleep. Those `fread`/
-`load` syscalls are the mechanism behind the 10–20 ms tick gaps and the 669 ms startup spike; fixing
-them means shortening the disk-wait IRQ-masked path (e.g. AHCI polling) or moving the I/O off the
-calling thread.
+`syscall_entry` 每次 syscall 都 `cli`，所以一个长 syscall 屏蔽定时器中断的方式和长内核锁段一样。`sched_ctl` op 23 和 `[syscall] slow nr=...` 记超过 5 ms 的 syscall（`[perf]` 里显示为 `sslow=`）。一次空闲启动记到：`nr=2 (fread) 273 ms`、`nr=12 (load) 124 ms`、`nr=0 (fopen) 11 ms`、`nr=21 (dev_mmap) 8 ms`；`nr=28 (sleep)` 看着长，是因为测量包含了请求的睡眠本身。这些 `fread`/`load` 就是 10–20 ms tick 空档和 669 ms 启动尖刺的来由；要修就是缩短关中断等盘的路径（比如 AHCI 轮询），或者把 I/O 挪出调用线程。
 
-A cooperative-yield attempt was first tried at 16 KiB spacing inside the 8 KiB `fread` big-read loop
-(`Schedule::Yield()`, software `SCHED_VEC`, no IF needed). It cut the slow `fread` worst case
-273→~150 ms and the startup cursor spike 669→33 ms, but a DOOM run produced a `STALL WATCHDOG`
-(CPU 1 waiting on a lock held by CPU 0 in interrupt context), so it was reverted.
+先在 8 KiB `fread` 大读循环里按 16 KiB 间隔试过协作让出（`Schedule::Yield()`，软件 `SCHED_VEC`，不需要开 IF）。它把最慢 `fread` 从 273 ms 压到约 150 ms，启动光标尖刺从 669 ms 压到 33 ms，但一次 DOOM 运行出了 `STALL WATCHDOG`（CPU 1 在等 CPU 0 在中断上下文里握着的锁），所以回退了。
 
-A bounded retry at **128 KiB spacing** (16 yields for a 2 MiB read, so the interaction-thread wait is
-bounded by roughly one 128 KiB disk chunk instead of the whole read) was validated with four runs
-(two 50 s idle boots, two 65 s DOOM runs): **all `stalls=0 panic=0`**. DOOM `tgap` maximum fell from
-669 ms to 152 ms and cursor maximum from 669 ms to 215 ms; average cursor stayed host-load dependent
-(~2.7 ms in that run). The bounded version is kept, with the caveat that the stall is intermittent —
-four clean runs do not prove the lock/IRQ root cause is gone.
+**128 KiB 间隔**的有界重试（2 MiB 的读让 16 次，所以交互线程最多等约一个 128 KiB 磁盘块而不是整次读）跑了四轮（两次 50 s 空闲启动、两次 65 s DOOM）：**全部 `stalls=0 panic=0`**。DOOM 的 `tgap` 最大值从 669 ms 降到 152 ms，光标最大值从 669 ms 降到 215 ms；光标平均值仍看宿主负载（那轮约 2.7 ms）。有界版留着，但要注明卡顿是间歇性的——四轮干净不能证明锁/中断的根因已经没了。
 
-A similar bounded-yield attempt inside `kelf_read_file` (128 KiB chunks, yielding between chunks) was
-**reverted**: one DOOM run hit a kernel page fault (`memcpy_fscpuf`, bogus kernel stack pointer,
-held-lock snapshot at `printf_`). The generic ELF reader is called from contexts that may hold locks
-or run before/around scheduler setup, so it is not a safe yield point; `load` remains a long
-IRQ-masked syscall. After reverting, two DOOM runs gave one intermittent `STALL WATCHDOG` and one
-clean run — the stall is still environmental/pre-existing, not proven fixed.
+在 `kelf_read_file` 里做类似的有界让出（128 KiB 一块，块间让）**已回退**：一次 DOOM 运行撞上内核缺页（`memcpy_fscpuf`，内核栈指针是垃圾，持锁快照落在 `printf_`）。通用 ELF 读取器可能被持锁的上下文调用，也可能跑在调度器装好之前/周围，不是安全的让出点；`load` 仍是长的关中断 syscall。回退后两次 DOOM 运行，一次间歇性 `STALL WATCHDOG`，一次干净——卡顿仍是环境性/预先存在的，没证明修好。
 
-A DOOM run measured `tgap` average ~0.47 ms with a single **669 ms** maximum that exactly matched a
-669 ms cursor/csleep spike at `t≈8.6 s`; the 10–21 ms routine gaps were interleaved with dynamic
-`kmod` loads and ELF mapping. Steady-state (after startup) the cursor tail was ~20–30 ms. So the
-large interactive tail comes from long interrupt-masked kernel sections during module/ELF loading,
-not from the timer wheel or from which CPU runs the thread.
+一次 DOOM 运行量到 `tgap` 平均约 0.47 ms，单个 **669 ms** 最大值正好对上 `t≈8.6 s` 处 669 ms 的光标/`csleep` 尖刺；日常的 10–21 ms 空档夹在动态 `kmod` 加载和 ELF 映射中间。稳态（启动之后）光标尾巴约 20–30 ms。所以交互大尾巴来自模块/ELF 加载时的长关中断内核段，不是定时轮，也不是线程跑在哪个核上。
 
-For the record, the pre-HPET timer-rearm history: the first measurement was **~1.5 ms average /
-26 ms max** because timer wheels only ran when the running thread's quantum expired, so a 2 ms sleeper
-sharing a CPU with a long-quantum thread waited far too long. `Schedule::Switch` now clamps the LAPIC
-oneshot to 1 ms whenever `TimerPending()` is true (except on the idle path, which already did this), so
-`TimerTickWheels` runs and can wake short sleepers even while a long quantum is in flight. With the
-1 ms rearm alone the cursor metric was **~0.7–1.2 ms average / 10–12 ms max across runs** (from
-~1.5 ms / 21–26 ms). Two alternatives were measured and rejected: raising the PIT to 1000 Hz made it
-worse (~2.0 ms average, more interrupts), and arming to the nearest timer expiry made it much worse
-(~6.2 ms, because the coarse PIT millisecond can keep the expiry "not reached" while the LAPIC keeps
-firing). The fixed 1 ms rearm stays; the HPET fine clock described above is layered on top of it.
+留个记录，HPET 之前的定时器重装史：第一次量到的是**平均约 1.5 ms / 最大 26 ms**，因为定时轮只在运行线程的时间片到期时才走，一个 2 ms 的睡眠者和一个长时间片线程共核时等得太久。现在 `Schedule::Switch` 在 `TimerPending()` 为真时把 LAPIC oneshot 钳到 1 ms（idle 路径本来就这么干），这样 `TimerTickWheels` 会跑，长时间片在飞的时候也能叫醒短睡者。光靠这个 1 ms 重装，光标指标就变成**各轮平均约 0.7–1.2 ms / 最大 10–12 ms**（从约 1.5 ms / 21–26 ms 下来）。还量过并否掉了两个别的方案：把 PIT 提到 1000 Hz 更差（平均约 2.0 ms，中断更多）；按最近一个定时器到期武装差得多（约 6.2 ms，因为粗糙的 PIT 毫秒会让到期时间一直显示「还没到」，而 LAPIC 一直在打）。固定的 1 ms 重装留着，上面说的 HPET 细钟叠在它上面。
 
-### 2d. Intermittent lock stall observed (mode-independent)
+### 2d. 观察到的间歇性锁停滞（与模式无关）
 
-During boot testing, one CPU intermittently stopped being scheduled while it spun on a lock
-(`FFFF90000000EE20`, acquired at a module site). The full-CPU panorama shows the waited lock's holder
-absent from every CPU slot, the other CPUs inside their own `sched_lock` with interrupts disabled, and
-a negative TSC age caused by a lock taken between the report's TSC sample and the slot read (now
-clamped to 0). The same signature appears with feedback off and on, so it is a pre-existing lock/IRQ
-lifetime issue (a spinlock held across a schedule/sleep, or a nested re-acquisition), not EEVDF
-accounting.
+启动测试里，有个 CPU 偶尔在自旋等一把锁（`FFFF90000000EE20`，在某个模块调用点拿的）时不再被调度。全 CPU 全景里：被等的锁的持有者在所有 CPU 槽位里都不见，其他 CPU 在各自 `sched_lock` 里关着中断，还有一个负的 TSC 年龄（在报告采 TSC 和读槽位之间拿了锁导致的，现在钳到 0）。反馈关和开时签名一样，所以这是预先存在的锁/IRQ 生命周期问题（自旋锁跨了 schedule/sleep，或者嵌套重入），不是 EEVDF 记账。
 
-Round 3 added the tooling needed to identify the owner: each CPU now keeps a depth-4 **held-lock
-stack** (`held_lock`/`held_site`/`held_tsc`), the report resolves a waited lock against every CPU's
-stack and prints the owner CPU + depth (or `not tracked`), and the kmod loader logs each module's
-`img=<base>+<size>` so an address can be mapped back to a module. The stall did not reproduce in 12
-instrumented boots (both feedback modes), so it remains an open item; the next occurrence should name
-the owner directly.
+第 3 轮补了认主的工具：每个 CPU 现在维护一个深度 4 的**持锁栈**（`held_lock`/`held_site`/`held_tsc`），报告把被等的锁对着每个 CPU 的栈解析并打出持有者 CPU + 深度（或 `not tracked`），kmod 装载器按模块打 `img=<base>+<size>`，地址能反查回模块。12 次带仪器的启动（两种反馈模式都试了）没复现，所以还挂着；下次出现应该能直接点名。
 
-A later DOOM run reproduced the stall: CPU 1 sat for 3.75 s while CPU 0 held a lock at
-`kmod_lock_acquire` in interrupt context. A kmod lock-spin log (waiter's lock address, caller and wait
-time) is being validated by another agent to name the deadlock pair; the root cause is still open — do
-not treat this as resolved.
+后来一次 DOOM 运行复现了：CPU 1 坐了 3.75 s，而 CPU 0 在中断上下文里握着 `kmod_lock_acquire` 的一把锁。一份 kmod 锁自旋日志（等待者的锁地址、调用者、等待时长）正在验证，用来点出死锁对；根因仍未定——别当已经解决。
 
-A different signature appeared during a PMU-fix boot: CPU 3's scheduler heartbeat went stale for
-3–15 s (repeated reports) while the rest of the system kept running; CPU 0's snapshot was inside
-`TimerTickWheels` holding `sched_lock` (symbolized from the same build). Since the heartbeat advances
-only when a CPU enters `Switch`, this points at a lost LAPIC tick rather than a lock deadlock.
+一次 PMU 修复的启动里出现了另一种签名：CPU 3 的调度器心跳停了 3–15 s（反复报），其余系统还在跑；CPU 0 的快照落在 `TimerTickWheels` 里握着 `sched_lock`（同一构建符号化出来的）。心跳只在一个 CPU 进 `Switch` 时才推进，所以这更像丢了 LAPIC tick，不是锁死锁。
 
-Diagnostics added in rounds 25/26: each CPU slot records whether its LAPIC timer is armed and the last
-`StopTimer` site code (1 = Switch entry, 2 = Yield, 3 = PAUSE, 4 = Sleep, 5 = Exit); stall dumps print
-`LAPIC timer: armed/STOPPED` and the site code. Two paths that could return with the timer stopped are
-also fixed defensively: `Sleep` rearms a 1 ms tick when the deadline already passed instead of
-returning without `Yield`, and `Resume` arms a local oneshot after its self-IPI so a `PAUSE`/`Resume`
-pair cannot leave the CPU tickless. Five instrumented boots (three before the rearm fixes, two after)
-showed no stall, so the root cause remains open until the next occurrence is captured with timer state.
+第 25/26 轮加的诊断：每个 CPU 槽位记它的 LAPIC 定时器是否武装，以及最近一次 `StopTimer` 的站点码（1 = Switch 入口，2 = Yield，3 = PAUSE，4 = Sleep，5 = Exit）；stall 转储打 `LAPIC timer: armed/STOPPED` 和站点码。还防御性修了两条可能带着停掉的定时器返回的路径：`Sleep` 的截止期已过时重装 1 ms tick，而不是不 `Yield` 直接返回；`Resume` 在自发 IPI 之后武装一次本地 oneshot，这样一对 `PAUSE`/`Resume` 不会让 CPU 变成无 tick。
 
-Each CPU also keeps a ring of its last eight `Switch` gaps (microseconds + raw TSC). Stall dumps print
-it as `recent tick gaps`, so the next report shows whether the scheduler cadence degraded gradually
-(interrupt latency creeping up) or vanished between two entries (timer stopped / vector not delivered).
+每个 CPU 还留了最近八次 `Switch` 间隔的环（微秒 + 原始 TSC），stall 转储打作 `recent tick gaps`，下次报告就能看出调度节奏是慢慢变差（中断延迟爬升）还是在两次入口之间突然消失（定时器停了/向量没送到）。
 
-Per-CPU scheduling counters are exposed through `sched_ctl` op 28 (context switches) / op 29
-(thread_steals<<32 | steal_attempts) / op 30 (push_success<<32 | try_pushes); `hw` logs
-`[hw] cpuN: ctx=... steal=... push=...` at boot, which shows whether SMP load-balancing paths are
-actually exercised instead of being inferred from code. The desktop `[perf]` line aggregates them as
-`sched=<ctx>/<steal_ok>:<attempts>/<push_ok>:<attempts>` and adds per-CPU queue lengths
-`runq=c0,c1,c2,c3` (op 31: thread_count<<32 | has_runnable | has_surplus).
+每 CPU 的调度计数经 `sched_ctl` op 28（上下文切换）/ op 29（`thread_steals<<32 | steal_attempts`）/ op 30（`push_success<<32 | try_pushes`）暴露；`hw` 启动时打 `[hw] cpuN: ctx=... steal=... push=...`，能看出 SMP 负载均衡路径有没有真的被走到，而不是从代码里猜。桌面的 `[perf]` 行把它们汇总成 `sched=<ctx>/<steal_ok>:<attempts>/<push_ok>:<attempts>`，再加上每 CPU 队列长度 `runq=c0,c1,c2,c3`（op 31：`thread_count<<32 | has_runnable | has_surplus`）。
 
-A 35 s idle run measured ~75k context switches with 0 steals and 2 pushes; a 60 s DOOM run ~130k
-switches with 0 steals and 3 pushes, while `runq` showed one CPU at 2 queued threads and the others at
-0–1. Steal only runs on an idle CPU, and here every CPU kept a current thread; the push call-site gate
-was `thread_count > 2`, so a CPU with 1 running + 2 queued never even attempted a push. Lowering the
-gate to `> 1` made balancing active (42 pushes idle, ~245 under DOOM), but one DOOM run then produced
-13 repeated "CPU 0 has not run" watchdog reports; the aggressive-gate experiment was reverted and the
-conservative threshold kept. The imbalance is therefore documented rather than "fixed" — a safer
-rebalancing trigger needs to avoid the stall seen here.
+一次 35 s 空闲跑量到约 75k 次上下文切换、0 steal、2 push；60 s DOOM 跑约 130k 次切换、0 steal、3 push，`runq` 显示一个 CPU 排了 2 个线程，其余 0–1。steal 只在空闲 CPU 上跑，而这里每个 CPU 都有 current 线程；push 的调用点门槛是 `thread_count > 2`，所以「1 运行 + 2 排队」的 CPU 连试都不试。把门槛降到 `> 1` 后均衡变活跃了（空闲 42 次 push，DOOM 下约 245 次），但一次 DOOM 跑出了 13 条重复的「CPU 0 has not run」看门狗报告；激进门槛实验回退了，保守阈值保留。所以这个不均衡是记录在案，不算「修好」——更安全的再均衡触发条件得避开这里看到的卡顿。
 
-A global slow-spin recorder experiment was attempted and removed: logging a >38 ms wait from inside
-`spinlock_lock` self-deadlocked desktop startup (`kprintf` takes `ptf_lock`), and the record-only ring
-variant that replaced it also hung the same boot stage, so the experiment was fully reverted.
-Lock-contention diagnosis remains stallwatch-based (held-lock stacks + the kmod trace + timer/tick-gap
-state); do not re-add spin timing inside the lock primitive without first proving it safe in a boot test.
+全局慢自旋记录器实验试过并撤了：在 `spinlock_lock` 里记超过 38 ms 的等待会自死锁桌面启动（`kprintf` 要拿 `ptf_lock`），换成只记录到环上的版本同样挂在同一启动阶段，所以整个实验回退。锁争用诊断继续靠 stallwatch（持锁栈 + kmod 追踪 + 定时器/tick 空档状态）；没先在启动测试里证明安全，别往锁原语里加自旋计时。
 
-`kmod_lock_acquire/release` additionally maintain a small per-lock trace table (lock, CPU, caller,
-acquire TSC). Every stall dump starts with `kmod held-lock trace:`, naming the caller of each
-currently-held kmod platform lock, and `sched_ctl` op 25 reports the held count (normally 0). This
-turns the recurring "held at `kmod_lock_acquire` (site …)" lines into an actual caller path.
+`kmod_lock_acquire/release` 另外维护一张小的 per-lock 追踪表（锁、CPU、调用者、获取 TSC）。每次 stall 转储开头是 `kmod held-lock trace:`，点名每把当前持有的 kmod 平台锁的调用者，`sched_ctl` op 25 报持有数（正常为 0）。那些反复出现的「held at `kmod_lock_acquire`（site …）」行从此能变成真正的调用路径。
 
-Network-driver lock contention was also tested (a reported suspicion): the e1000 driver now logs
-`[e1000] tx lock spin/hold` (>20 ms / >5 ms) and `[e1000] PollRX ...` (>5 ms of IRQ-off receive), and
-a compile-time `NET_PING_STRESS` mode shortens the gateway ping from 3 s to 50 ms. Two DOOM runs under
-that ~60x traffic increase produced `stalls=0 panic=0` and no TX-lock or slow-PollRX logs, so this
-experiment does not support the NIC-lock hypothesis; the diagnostics stay in place and the stress
-mode defaults off.
+网络驱动锁争用也测了（有人怀疑过）：e1000 驱动现在记 `[e1000] tx lock spin/hold`（>20 ms / >5 ms）和 `[e1000] PollRX ...`（>5 ms 关中断接收），编译期 `NET_PING_STRESS` 模式把网关 ping 从 3 s 缩到 50 ms。在那个约 60 倍流量下跑两次 DOOM，`stalls=0 panic=0`，没有 TX 锁或慢 PollRX 日志，所以这个实验不支持网卡锁假设；诊断留着，压力模式默认关。
 
-A 19-minute DOOM soak (38 016 frames) produced four `LOCK STALL WATCHDOG` reports but no panic, and
-the system kept rendering; the `kmod held-lock trace` was empty at each report and the same dumps show
-the reporting CPUs inside `Schedule::Yield` (`int SCHED_VEC`) with a stopped-timer site-1 entry, i.e.
-normal software swearing, not a deadlock. The held-lock report condition was "holder claimed >1 s +
-*any* CPU has a fresh wait record"; a CPU that just entered a spin also sets `wait_since`, so the pair
-can fire spuriously. The condition now also requires the waiter's `wait_since` age to exceed 0.25 s.
-This is a diagnostic-quality fix; the underlying attribution can still be noisy under long console
-locks, and the stall root cause remains open.
+一次 19 分钟 DOOM 浸泡（38 016 帧）出了四条 `LOCK STALL WATCHDOG` 但没有 panic，系统继续渲染；每次报告时 `kmod held-lock trace` 都是空的，同一批转储显示报告 CPU 在 `Schedule::Yield`（`int SCHED_VEC`）里，定时器站点码是 1——是正常的软件让出，不是死锁。持锁报告原来的条件是「持有者自称 >1 s + **任意** CPU 有新的等待记录」；一个刚进自旋的 CPU 也会设 `wait_since`，所以这对条件会误报。现在条件还要求等待者的 `wait_since` 年龄超过 0.25 s。这是诊断质量修复；长控制台锁下归因仍可能吵，卡顿根因仍未定。
 
-## 3. What is (and isn't) EEVDF here
+## 3. 这里的 EEVDF 是（和不是）什么
 
-Removed (CFS-era leftovers):
+删掉的（CFS 时代遗留）：
 
-- the symmetric `vruntime` clamp into `[avg−q, avg+2q]` on every enqueue ("sleeper fairness");
-- the asymmetric wake clamp `[avg−4q, avg+8q]`;
-- the constant `deadline = vruntime + base_quantum` offset (which made deadline order equal vruntime
-  order);
-- the weight-scaled wall slice (`base_quantum × weight / 1024`), which double-counted weight once the
-  virtual deadline became weight-scaled.
+- 每次入队都做对称的 `vruntime` 钳位 `[avg−q, avg+2q]`（「睡眠者公平性」）；
+- 不对称的唤醒钳位 `[avg−4q, avg+8q]`；
+- 常量 `deadline = vruntime + base_quantum` 的偏移（它让截止期序等于 vruntime 序）；
+- 权重缩放的墙钟时间片（`base_quantum × weight / 1024`）——虚拟截止期按权重缩放之后，它把权重算了两遍。
 
-Still not textbook EEVDF:
+还不是教科书 EEVDF 的地方：
 
-- the run budget truncates at `avg_vruntime` ("run until lag is exhausted"). A deadline-truncated
-  variant was measured and rejected: it let RIP feedback change CPU share (1.9% spread) and pushed
-  p99 wake latency from 48 to 63 ticks in the model, because a shortened slice can re-pick the same
-  entity under the same deadline;
-- when a feedback mode is enabled, it still changes the effective wall slice, bounded by the
-  eligibility budget (mode 0 never does);
-- the base quantum is adapted every 100 ms ([2,15] ticks) rather than fixed.
+- 运行预算截在 `avg_vruntime`（「跑到 lag 用完」）。测过且否掉过按截止期截断的版本：它让 RIP 反馈改动了 CPU 份额（1.9% 的分散），还把模型里 p99 唤醒延迟从 48 tick 推到 63 tick，因为缩短的时间片会在同一截止期下重新选中同一个实体；
+- 开了反馈模式后它仍然会改有效墙钟时间片，受资格预算约束（模式 0 从不）；
+- 基础时间片每 100 ms 自适应一次（[2,15] tick），不是固定的。
 
-Tests: `tests/sched` (SCENARIO 6–9) assert START_DEBIT, symmetric lag clamping, weighted virtual
-deadlines, deadline-first selection, share ∝ weight, and that RIP feedback does not change shares.
+测试：`tests/sched`（SCENARIO 6–9）断言 START_DEBIT、对称 lag 钳位、加权虚拟截止期、截止期优先选择、份额 ∝ 权重，以及 RIP 反馈不改份额。
 
-## 4. Dynamic base quantum and aging
+## 4. 动态基础时间片与老化
 
-`dynamic_adjust_quantum()` moves `base_quantum` (clamped to [2,15] ticks) every 100ms based on idle
-ratio and context-switch count.
+`dynamic_adjust_quantum()` 每 100 ms 按空闲率和上下文切换数移动 `base_quantum`（钳在 [2,15] tick）。
 
-On the feedback side:
+反馈这一侧：
 
-- 50ms without a sample makes `mult` decay toward 1.0 in 1/16 steps and `adj` toward 0. The source
-  comments record the old bug here: `(x+7)>>4` is always 0 for |adj| ≤ 8.
-- Observations above 16x are clamped to 16x.
-- New threads with `mult == 0` are treated as 1.0.
+- 50 ms 没有样本，`mult` 按 1/16 步长向 1.0 衰减，`adj` 向 0 衰减。源码注释记着这里的老 bug：`(x+7)>>4` 对 |adj| ≤ 8 恒为 0。
+- 超过 16x 的观测钳到 16x。
+- `mult == 0` 的新线程按 1.0 算。
 
-## 5. SMP load balancing
+## 5. SMP 负载均衡
 
-- Active push (`TryPush`): when this core has surplus and at least two threads, find the lightest
-  target by total weight, preferring the same SIMD feature mask. Note that `cpu_simd_mask()` is an
-  instruction-set bitmap, not SMT topology — the kernel keeps no APIC-ID or core-sibling data. Locks
-  are taken in `cpu.id` order to avoid ABBA, batches are `SCHED_STEAL_BATCH=8`, and if the target is
-  in `hlt` an IPI wakeup goes out immediately after the push.
-- Lazy steal (`StealThread`): scans once every 8 throttles, same mask first, then any core.
-  `spin_trylock` caps at 100 attempts. After stealing, the thread is marked `THREAD_TRANSFER`, then
-  the locks are swapped and it's enqueued.
+- 主动推（`TryPush`）：本核有富余且至少两个线程时，按总权重找最轻的目标，优先同 SIMD 特性掩码。注意 `cpu_simd_mask()` 是指令集位图，不是 SMT 拓扑——内核不存 APIC-ID 或核兄弟数据。锁按 `cpu.id` 顺序拿避免 ABBA，批量是 `SCHED_STEAL_BATCH=8`，目标在 `hlt` 里时 push 完立刻发 IPI 唤醒。
+- 懒偷（`StealThread`）：每 8 次节流扫一次，先同掩码，再任意核。`spin_trylock` 最多试 100 次。偷到之后线程标 `THREAD_TRANSFER`，然后换锁、入队。
 
-## 6. Preemption and context switch
+## 6. 抢占与上下文切换
 
-`Schedule::Switch()` (SCHED_VEC ISR) stops the LAPIC timer first, and EOI still happens when
-`this_cpu == nullptr`. APs re-arm in the early window before returning. If `preempt_count > 1`, the
-flags stay set and only the oneshot is rearranged. Voluntary `yield()` takes a separate
-`yield_request_flags` path.
+`Schedule::Switch()`（SCHED_VEC ISR）先停 LAPIC 定时器，`this_cpu == nullptr` 时也照样 EOI。AP 在返回前的早期窗口里重新武装。`preempt_count > 1` 时标志留着，只重排 oneshot。自愿的 `yield()` 走单独的 `yield_request_flags` 路径。
 
-`CheckPreempt()` is called on syscall exit (normal, sentinel, and ENOSYS paths). Its self-IPI counter
-(`sched_ctl` op 5) stays 0 in desktop/DOOM runs because `Switch` or the PIT tick normally consumes
-`need_resched` first; it remains a fallback for syscall-context wakeups, not an unfixed defect.
+`CheckPreempt()` 在 syscall 退出时被调（正常、哨兵、ENOSYS 三条路径）。它的自发 IPI 计数（`sched_ctl` op 5）在桌面/DOOM 运行里一直是 0，因为通常 `Switch` 或 PIT tick 先把 `need_resched` 消费掉了；它是 syscall 上下文唤醒的兜底，不是没修好的缺陷。
 
-## 7. New-thread accounting
+## 7. 新线程记账
 
-New threads used to leave `last_run_time` uninitialized at every creation site, so the first
-`delta` equalled uptime and launched vruntime upward. Creation sites now initialise it, with a
-defensive `== 0` check at the accounting point. Every site assigns after `memset`, so behaviour is
-deterministic.
+新线程原来在每个创建点都没初始化 `last_run_time`，于是第一次 `delta` 等于 uptime，把 vruntime 一下拉起。创建点现在都初始化它，记账点还加了防御性的 `== 0` 检查。各创建点都在 `memset` 之后赋值，行为是确定的。
 
-## 8. What sched_bench actually found
+## 8. sched_bench 到底发现了什么
 
-The benchmark now runs end to end on the real kernel: QEMU, one dedicated thread on cpu 1, network
-stack delayed so the machine stays quiet.
+基准现在能在真内核上端到端跑：QEMU，一个专用线程钉在 cpu 1，网络栈延后拉起来让机器保持安静。
 
-| Phase | Result |
+| 阶段 | 结果 |
 |---|---|
-| Step (RIP feedback convergence) | t90=4ms, no overshoot |
-| Pollution resistance | failed at first: base=[41,2057], mult=[785,2211] |
-| Short window | failed at first: windows=0, stalled=5 |
-| Oscillation hysteresis | w=[64,64], toggles=0, hysteresis holds |
+| Step（RIP 反馈收敛） | t90=4ms，无过冲 |
+| 污染抗性 | 起初失败：base=[41,2057]，mult=[785,2211] |
+| 短窗口 | 起初失败：windows=0，stalled=5 |
+| 振荡滞回 | w=[64,64]，toggles=0，滞回成立 |
 
-The two failures turned out not to be one bug but a chain of them, each one hiding the next:
+那两个失败最后证明不是单个 bug，而是一串，一个盖着下一个：
 
-- Short windows were never detected. First hypothesis: `dynamic_adjust_quantum` had moved the
-  quantum away from the bench's static assumption. Measurement said `actual base_quantum = 5 ms`,
-  which falsified it. The real cause: sampling ran on timer ticks, and the target's 1.4ms slices
-  rarely contain a tick, so samples landed on the companion thread's slices. Adding thread-level
-  `rip_short_windows`/`rip_stalled` counters and target self-sampling confirmed target-level
-  shortwin=0, stalled=0.
-- A second sampling problem sat underneath it. `CheckPreempt()`'s software trap `int SCHED_VEC`
-  leaves frame RIP at the trap instruction's fixed address, so deadline-preemption samples always
-  report progress 0. Only hardware LAPIC ticks carry the real RIP. Since deadline preemption ends
-  most slices, stalled counts were inflated. Fix: sample at switch-out, where the outgoing thread's
-  `ctx.rip` is the genuine final RIP, and deduplicate against ticks.
-- A spawn failure imitated "the target never ran". An earlier `replace_all` only caught the
-  standalone-line form of `Schedule::Exit(0)`; the inline calls in polluter and companion threads
-  survived. Phase 2 killed the bench process, the exiting guard rejected phase 3's spawn, and every
-  downstream measurement was reading a target that didn't exist. All phase threads now idle-spin
-  instead of exiting, and `NewKernelThreadEx`/`NewThread` fail explicitly when the process is
-  exiting.
-- A UAF, symbolized rather than guessed. The exit-path page fault reported RIP at
-  `atomic_test_and_set`, CR2=0xFFFF90000211D044 — a lock word inside a kmalloc object, freed while
-  another thread still spun on it. Cause: phase threads exiting killed the bench process, and later
-  phases spawned into the frame. Closing that also closed the earlier suspicion about
-  `DrainProcZombieList` freeing FDMan and pagemap without global synchronisation.
-- Pollution oscillation: fixed enough to pass. The denominator was first wrong (`exec_ms`
-  spanned other threads' slices), then corrected to the thread's own slice length. Short slices
-  truncated by deadline preemption still bias `obs_rate` low, so sampling moved to accumulator
-  windows: RIP delta and duration accumulate over 4ms of the thread's own runtime, and per-slice
-  noise averages out. After the fix the base phase passes with base=[1067,1309], max deviation
-  under 25%; the mult phase [962,1463] still overshoots its [820,1230] bound and needs in-window
-  instrumentation.
-- The PIT clock froze under saturation. In the polluted phase, TCG CPU saturation stopped the
-  PIT virtual clock, so `wait_done` timeouts never fired and phase 2 hung structurally. All phase
-  timeouts moved to a TSC baseline (rdtsc × tsc_per_ms) and the bench finishes inside 600s.
-  `sched_calibrate_tsc()` came out of the same work: PIT baseline, busy-wait with a millisecond-scale
-  guard, because the early version hung at boot when the guard was large and the PIT wasn't running
-  yet. It publishes `sched_tsc_per_ms` as a strong symbol.
-- Timer wheels came alive. `Schedule::Sleep` plus the tv1/2/3 wheels used to be dead code.
-  `PIT::Sleep` now calls into them once the scheduler is ready, while early boot keeps busy-waiting.
-- Sleep now works on APs. The wheels used to be advanced only by `Schedule::Tick()` from the PIT IRQ,
-  which runs on the BSP; a thread that slept on an AP never got a tick and stayed asleep forever
-  (symptom: the desktop pointer froze while clicks still worked, because the cursor thread had been
-  stolen to an AP). `Schedule::Switch()` now calls `TimerTickWheels()` on every SCHED_VEC, and any
-  `Switch` re-arms a 1 ms LAPIC tick when `TimerPending()` reports a sleeper (idle already did this),
-  so sleep wakeup latency is ~1 ms instead of "never" (or one full quantum at best).
+- 短窗口从来没被检测到。第一个假设：`dynamic_adjust_quantum` 把时间片挪离了基准的静态假设。测量给出 `actual base_quantum = 5 ms`，否掉了它。真正的原因：采样跑在 timer tick 上，目标 1.4ms 的时间片里很少落进一个 tick，样本就全落在伴随线程的片上。加了线程级的 `rip_short_windows`/`rip_stalled` 计数和目标自采样，确认目标自己 shortwin=0、stalled=0。
+- 底下还压着第二个采样问题。`CheckPreempt()` 的软件陷阱 `int SCHED_VEC` 把帧里 RIP 留在陷阱指令的固定地址上，所以截止期抢占的采样永远报进度 0。只有硬件 LAPIC tick 才带真 RIP。而大多数时间片是被截止期抢占结束的，于是 stalled 计数虚高。修法：在切出时采样，要走的线程的 `ctx.rip` 才是真正的最后 RIP，再和 tick 采样去重。
+- 一次 spawn 失败伪装成「目标从来没跑过」。早先某次 `replace_all` 只抓到 `Schedule::Exit(0)` 的独立行形式，污染线程和伴随线程里的内联调用漏了。阶段 2 杀掉了基准进程，退出守卫又拒了阶段 3 的 spawn，后面所有测量读的是一个不存在的目标。现在所有阶段线程都空转不退出，`NewKernelThreadEx`/`NewThread` 在进程正在退出时显式失败。
+- 一个 UAF，是符号化出来的不是猜的。退出路径的缺页报 RIP 在 `atomic_test_and_set`、CR2=0xFFFF90000211D044——一个 kmalloc 对象里的锁字，被释放时另一个线程还在上面自旋。原因：阶段线程退出杀死了基准进程，后面的阶段就 spawn 进残帧里。堵上这个也顺带解释了早先 `DrainProcZombieList` 释放 FDMan 和 pagemap 而没做全局同步的怀疑。
+- 污染振荡：修到能过了。分母起初是错的（`exec_ms` 跨了别的线程的片），改成线程自己的片长。被截止期抢占截断的短片仍会把 `obs_rate` 压低，所以采样移到累加窗口：RIP 增量和时长在线程自己的 4ms 运行时间里累加，逐片噪声被平均掉。修完后 base 阶段过了，base=[1067,1309]，最大偏差 25% 以内；mult 阶段 [962,1463] 仍超过其 [820,1230] 的边界，还要在窗口内加仪器。
+- PIT 钟在饱和下冻住了。污染阶段里 TCG CPU 饱和停掉了 PIT 虚拟钟，`wait_done` 超时不触发，阶段 2 结构性挂死。所有阶段超时改走 TSC 基线（rdtsc × tsc_per_ms），基准能在 600s 内跑完。`sched_calibrate_tsc()` 是同一份工出来的：PIT 基线，忙等加毫秒级守卫，因为早期版本守卫一大、PIT 还没跑，启动就挂在里面了。它把 `sched_tsc_per_ms` 发布成强符号。
+- 定时轮活过来了。`Schedule::Sleep` 加 tv1/2/3 三个轮以前是死代码。调度器就绪后 `PIT::Sleep` 现在会调它们，早期启动仍忙等。
+- Sleep 在 AP 上能用了。定时轮原来只由 PIT IRQ 里的 `Schedule::Tick()` 推进，那只跑在 BSP 上；在 AP 上睡的线程永远等不到 tick，一睡不醒（症状：桌面指针冻住，点击还有反应，因为光标线程被偷到了 AP）。现在 `Schedule::Switch()` 在每条 SCHED_VEC 上调 `TimerTickWheels()`，任何 `Switch` 在 `TimerPending()` 报告有睡者时重装 1 ms LAPIC tick（idle 本来就这么做），所以睡眠唤醒延迟约 1 ms，而不是「永不」（或者最好也就是一整个时间片）。
 
-Final state of the round: target sampled (mf=823/msl=1056), dispatch=47 with high-frequency EEVDF
-selection, slice lengths min=1 max=9ms so preemption truncation is visible, and zero anomalies.
+这一轮的终态：目标有采样（mf=823/msl=1056），dispatch=47 且是高频率 EEVDF 选择，片长 min=1 max=9ms 说明抢占截断看得见，零异常。
 
-Two things stay on the list: the mult-phase overshoot above, and the exit/reclaim race between the
-kill path's fd cleanup and `DrainProcZombieList`'s FDMan release. The latter only fires under dense
-bench exits and never showed up in production soaks, so it's medium priority.
+还挂着的两件事：上面 mult 阶段的过冲；kill 路径的 fd 清理和 `DrainProcZombieList` 的 FDMan 释放之间的退出/回收竞态。后者只在密集 bench 退出时开火，生产浸泡里从没出现，所以是中优先级。
 
-`sched_bench` used to have only the model path. The real-kernel hangs that blocked it — bootstrap init
-calling `Yield` directly, early `PIT::Sleep`, and the init busy-wait starving a same-core thread —
-are all located and bypassed: dedicated thread, init doesn't wait, and the wrapper starts the network
-at the end.
+`sched_bench` 以前只有模型路径。挡住它的真内核挂死——bootstrap init 直接调 `Yield`、早期 `PIT::Sleep`、init 忙等饿死同核线程——都定位并绕开了：专用线程、init 不等、包装器最后才拉网络。
 
-## 9. Constants
+## 9. 常量
 
-| Constant | Value | Meaning |
+| 常量 | 值 | 含义 |
 |---|---|---|
-| `SCHED_STEAL_BATCH` | 8 | push/steal batch size |
-| `SCHED_STEAL_THROTTLE` | 8 | steal scan throttle |
-| `ZOMBIE_RECLAIM_THRESHOLD/BATCH` | 8 / 16 | zombie thread reclamation trigger and batch |
-| `RIPRATE_AGING_MS` | 50 | rate aging window |
-| `RIPADJ_MIN/MAX` | -4 / +4 | direct correction range |
-| `base_quantum` initial | 5 tick | about 5 ms |
+| `SCHED_STEAL_BATCH` | 8 | 推/偷批量 |
+| `SCHED_STEAL_THROTTLE` | 8 | 偷扫描节流 |
+| `ZOMBIE_RECLAIM_THRESHOLD/BATCH` | 8 / 16 | 僵尸线程回收阈值和批量 |
+| `RIPRATE_AGING_MS` | 50 | 速率老化窗口 |
+| `RIPADJ_MIN/MAX` | -4 / +4 | 直接修正范围 |
+| `base_quantum` 初值 | 5 tick | 约 5 ms |

@@ -1,43 +1,34 @@
+<!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
+<!-- SPDX-License-Identifier: MIT -->
+
 # SkylineSystem
 
-SkylineSystem is an x86_64 operating system written from scratch: boot path, scheduler, virtual memory,
-filesystems, network stack, window compositor and applications in one tree. It does not implement the
-POSIX/Linux ABI — interfaces are designed from what a modern desktop system needs instead of inherited
-from Unix.
+SkylineSystem 是一个从零写起的 x86_64 操作系统：启动路径、调度器、虚拟内存、文件系统、网络栈、窗口合成器和应用都在同一棵树里。它不实现 POSIX/Linux ABI——接口按现代桌面系统的需要来设计，不从 Unix 继承。
 
-A few rules shape the design:
+有几条规则框住了整个设计：
 
-- **One architecture, done properly.** x86_64 only. Other architectures have build parameters and
-  nothing else; the ports do not exist.
-- **Mechanism in the kernel, policy in userspace.** Window decorations, compositing policy and the
-  shell live in userspace. The kernel exposes shared frames, threads and sysinfo, and stops there.
-- **A small fixed core, loadable components.** Drivers, filesystems and other subsystems are built as
-  component `.ko` files, packed into `modules.saf` and loaded through contract-checked manifests.
-- **Measured, not assumed.** Fitting the system into 64 MiB is an optimization log with numbers, and
-  stability claims come with soak-test data.
+- **只做一个架构，但做透。** 只支持 x86_64。其他架构只留了构建参数，移植并不存在。
+- **机制在内核，策略在用户态。** 窗口装饰、合成策略和 shell 都在用户态。内核提供共享帧、线程和 sysinfo，到此为止。
+- **核心小而固定，其余做成可加载组件。** 驱动、文件系统和其他子系统都编译成组件 `.ko`，打进 `modules.saf`，通过带契约检查的 manifest 加载。
+- **用测量说话。** 把系统塞进 64 MiB 是一份带数字的优化账本；稳定性结论也都附带浸泡测试数据。
 
-Today that includes an EEVDF-derived scheduler with PMU progress feedback, a CPU-parallel window
-compositor, an installer with desktop applications, a PureDOOM port, a DOS VM and an e1000 + lwIP
-network stack.
+目前包含：派生自 EEVDF 的调度器（带 PMU 进度反馈）、CPU 并行的窗口合成器、带桌面应用的安装器、PureDOOM 移植、DOS 虚拟机，以及 e1000 + lwIP 网络栈。
 
-## Documentation
+## 文档
 
-The documentation lives in [`docs/`](docs/). It is 37 documents — architecture notes, design ledgers,
-measurements and debugging reports — written against the sources under `kernel/`, not from the
-changelog.
+文档放在 [`docs/`](docs/) 下，共 38 篇——架构笔记、设计台账、实测数据和调试报告，全部对着 `kernel/` 下的源码写，不从 changelog 抄。
 
-- [Documentation index](docs/README.md) — the entry page, grouped by subsystem
-- [Full documentation map](docs/skylinesystem/README.md) — every document with the code it maps to
-- [Architecture and boot flow](docs/skylinesystem/architecture.md) — start here for the internals
-- [Goal status](docs/skylinesystem/goal-status.md) — goals, checklist and open debts
+- [文档索引](docs/README.md) —— 入口页，按子系统分组
+- [完整文档地图](docs/skylinesystem/README.md) —— 每篇文档对应哪些源码
+- [架构与启动流程](docs/skylinesystem/architecture.md) —— 想读内部实现，从这里开始
+- [目标状态](docs/skylinesystem/goal-status.md) —— 目标、清单和还欠着的账
 
 ```text
 docs/
-├── README.md          entry page and index
-└── skylinesystem/     the documents (English and Chinese, MIT)
+├── README.md          入口页和索引
+└── skylinesystem/     文档正文（全部中文，MIT）
 ```
 
-Most documents are in English; the component ledgers and debugging reports are in Chinese. Titles are
-kept as written.
+正文一律用中文写；代码里的标识符、命令、路径、寄存器名保持原样，不然对不上源码。
 
-This repository carries the documentation; the kernel sources are not part of it.
+这个仓库只承载文档，内核源码不在这里。

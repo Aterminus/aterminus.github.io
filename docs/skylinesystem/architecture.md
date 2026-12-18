@@ -1,91 +1,80 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# Architecture and boot flow
+# 架构与启动流程
 
-## 1. Layering
+## 1. 分层
 
 ```
 ┌────────────────────────────────────────────────────────────────┐
-│  userspace ELF (desktop.elf / hw.elf / helloworld)             │
-│  programs/  —— window manager, console, compositor (MIT)       │
+│  用户态 ELF（desktop.elf / hw.elf / helloworld）                │
+│  programs/  —— 窗口管理器、控制台、合成器（MIT）                │
 ├────────────────────────────────────────────────────────────────┤
-│  lib/  —— freestanding libc (printf/string/malloc/TTF)         │
-│  syscall boundary (syscalln.h, 25 kernel slots)                │
+│  lib/  —— 独立 libc（printf/string/malloc/TTF）                 │
+│  syscall 边界（syscalln.h，内核槽位）                           │
 ├────────────────────────────────────────────────────────────────┤
-│  kernel (GPL-2.0-only)                                         │
-│  ├─ scheduler  schedule/  3EVDF, threads, signals, timers      │
-│  ├─ memory vmm/ mem/ 4-lvl paging (5-lvl stub), PMM, SLUB, VMA │
-│  ├─ concurrency  smp/  per-CPU, AP bring-up, IPI               │
-│  ├─ interrupts  interrupt/  GDT/IDT/ISR, LAPIC/IOAPIC/PIC      │
-│  ├─ files  fs/  VFS (fd/fc), SAF, lwext4, FAT (stub)           │
-│  ├─ drivers  drivers/  NVMe/AHCI, USB (xHCI), PS/2, FB         │
-│  ├─ network  net/  e1000 82574L + lwIP wired up (DHCP/ping/TCP)│
-│  └─ data structs klib/algorithm/ ART, RBTree, hashmap (adapted)│
+│  kernel（GPL-2.0-only）                                        │
+│  ├─ 调度    schedule/  3EVDF、线程、信号、定时器                │
+│  ├─ 内存    vmm/ mem/  4 级分页（5 级桩），PMM、SLUB、VMA       │
+│  ├─ 并发    smp/  per-CPU、AP 唤醒、IPI                         │
+│  ├─ 中断    interrupt/  GDT/IDT/ISR，LAPIC/IOAPIC/PIC          │
+│  ├─ 文件    fs/  VFS（fd/fc），SAF、lwext4、FAT（桩）           │
+│  ├─ 驱动    drivers/  NVMe/AHCI、USB（xHCI）、PS/2、FB         │
+│  ├─ 网络    net/  e1000 82574L + lwIP 已接通（DHCP/ping/TCP）   │
+│  └─ 数据结构 klib/algorithm/ ART、RBTree、hashmap（改编）       │
 ├────────────────────────────────────────────────────────────────┤
-│  Limine boot protocol (BIOS + UEFI) → 64-bit direct execution  │
+│  Limine 启动协议（BIOS + UEFI）→ 64 位直接执行                  │
 └────────────────────────────────────────────────────────────────┘
 ```
 
-Userspace and kernel sit in separate address spaces and talk only through syscalls. That is also why
-the kernel's GPLv2 does not reach the MIT code in `programs/`.
+用户态和内核各占独立地址空间，只通过 syscall 打交道。也正因为这样，内核的 GPLv2 传不到 `programs/` 里的 MIT 代码上。
 
-## 2. Directory layout
+## 2. 目录布局
 
-`kernel/src` holds the Tier 0 fixed core. Driver/FS/net/sched implementation code and the 40
-component shells also live under `kernel/modules`: implementations are linked into the kernel as a
-shared library, while the shells are compiled into independent `.ko` files. All 58 `.ko` files
-(40 components + 18 demos) are packed into one **modules.saf** and loaded by Limine. The kernel has no
-`.kbuiltin` component table any more. See [kernel-dynlink.md](kernel-dynlink.md),
-[kernel-modules.md](kernel-modules.md), [kernel-components.md](kernel-components.md).
+`kernel/src` 放 Tier 0 固定核心。驱动/文件系统/网络/调度的实现代码和 40 个组件壳子也都在 `kernel/modules` 下：实现编成共享库链进内核，壳子编成独立的 `.ko`。58 个 `.ko`（40 个组件 + 18 个示例）打进一个 **modules.saf**，由 Limine 加载。内核里已经没有 `.kbuiltin` 组件表了。见 [kernel-dynlink.md](kernel-dynlink.md)、[kernel-modules.md](kernel-modules.md)、[kernel-components.md](kernel-components.md)。
 
-| Path | Responsibility |
+| 路径 | 职责 |
 |---|---|
-| `kernel/src/arch/<arch>/` | Tier 0 arch core: `start.S/init.cpp`, `interrupt/` (GDT/IDT/ISR), `vmm/`, `cpu/`, `simd/`, `schedule/` (scheduler core and syscall entry), `kmod/` (loader and governance) |
-| `kernel/src/mem/` | Tier 0 memory mechanism: `pmm.cpp` (physical pages), `heap.cpp` / `new.cpp` / `new2.cpp` (SLAB/SLUB) |
-| `kernel/src/klib/` | Tier 0 kernel library: kprintf, serial, stallwatch, string, ART, hashmap, rbtree, queue |
-| `kernel/src/elf/` | Tier 0 user ELF dynamic linker (`elf_dyn.cpp`) |
-| `kernel/src/flanterm/ print/` | Tier 0 console and print backends |
-| `kernel/modules/common/` | shared implementation for all arches: `acpi/`, `drivers/`, `fs/` (VFS/SAF/FAT/ext4), `net/` (lwIP), `partition/`, `smbios/`; exported to component `.ko` via `kernel.component.v1` |
-| `kernel/modules/<arch>/` | arch implementation plus `components/` (KCOMPONENT shells by category -> independent `.ko`), `dev/` (PCI), `drivers/` (HPET), `lapic/ ioapic/ pit/ rtc/ smp/`, `syscall/` |
-| `kernel/modules/loadable/` | 18 relocatable `.ko` demos/extensions, packed into modules.saf |
-| `kernel/include/` | Shared headers: Tier 0 contracts, the kmod ABI, component interfaces |
-| `programs/` | Userspace: `desktop/` (WM and compositor), `helloworld*/` |
-| `lib/` | Userspace libc (`stdc/`, `graphic/`, `base/`) |
-| `ablib/` | Hand-written hot libc primitives (memcpy/memset, AVX/AVX2 dispatch) |
-| `res/scripts/` | QEMU launch scripts (Linux / WSL / Windows) |
+| `kernel/src/arch/<arch>/` | Tier 0 架构核心：`start.S/init.cpp`、`interrupt/`（GDT/IDT/ISR）、`vmm/`、`cpu/`、`simd/`、`schedule/`（调度核心和 syscall 入口）、`kmod/`（加载与治理） |
+| `kernel/src/mem/` | Tier 0 内存机制：`pmm.cpp`（物理页）、`heap.cpp` / `new.cpp` / `new2.cpp`（SLAB/SLUB） |
+| `kernel/src/klib/` | Tier 0 内核库：kprintf、串口、stallwatch、字符串、ART、hashmap、rbtree、队列 |
+| `kernel/src/elf/` | Tier 0 用户 ELF 动态链接器（`elf_dyn.cpp`） |
+| `kernel/src/flanterm/ print/` | Tier 0 控制台和打印后端 |
+| `kernel/modules/common/` | 全架构共享实现：`acpi/`、`drivers/`、`fs/`（VFS/SAF/FAT/ext4）、`net/`（lwIP）、`partition/`、`smbios/`；经 `kernel.component.v1` 导出给组件 `.ko` |
+| `kernel/modules/<arch>/` | 架构实现加 `components/`（分类的 KCOMPONENT 壳 → 独立 `.ko`）、`dev/`（PCI）、`drivers/`（HPET）、`lapic/ ioapic/ pit/ rtc/ smp/`、`syscall/` |
+| `kernel/modules/loadable/` | 18 个可重定位 `.ko` 示例/扩展，打进 modules.saf |
+| `kernel/include/` | 共享头：Tier 0 契约、kmod ABI、组件接口 |
+| `programs/` | 用户态：`desktop/`（窗口管理器和合成器）、`helloworld*/` |
+| `lib/` | 用户态 libc（`stdc/`、`graphic/`、`base/`） |
+| `ablib/` | 手写热路径 libc 原语（memcpy/memset，AVX/AVX2 分派） |
+| `res/scripts/` | QEMU 启动脚本（Linux / WSL / Windows） |
 
-`lwext4`, `fatfs`, `lwip`, `flanterm`, `limine-protocol` and `stb_truetype` are third-party ports, not
-original work. lwIP is actually wired up: e1000 driver plus DHCP, ICMP ping and TCP, see
-[docs/network.md](network.md).
+`lwext4`、`fatfs`、`lwip`、`flanterm`、`limine-protocol`、`stb_truetype` 是第三方移植，不是原创。lwIP 是真接通的：e1000 驱动加 DHCP、ICMP ping、TCP，见 [docs/network.md](network.md)。
 
-## 3. Boot sequence
+## 3. 启动顺序
 
-`x86_64_init()` in `kernel/src/arch/x86_64/init.cpp` runs in two layers.
+`kernel/src/arch/x86_64/init.cpp` 里的 `x86_64_init()` 分两层跑。
 
-Layer 1: the Tier 0 fixed core. Inline code, nothing here can be modularised.
+第 1 层：Tier 0 固定核心。内联代码，这部分没法模块化。
 
 ```text
-cli (external IRQs stay off during the whole component graph init)
-  → Serial output ready
+cli（组件图初始化全程外部中断保持关闭）
+  → 串口输出就绪
   → SSE
-  → GDT / write KERNEL_GS_BASE / IA32_GS_MSR (per-CPU pointer)
+  → GDT / 写 KERNEL_GS_BASE / IA32_GS_MSR（per-CPU 指针）
   → IDT
-  → FPU (hcf if unsupported)
-  → PMM (physical pages)
-  → VMM (kernel page tables, 4-level mapping; 5-level path compiled out)
-  → SLAB → SLUB kmalloc (16..1024 B) → SLUB self-test
-  → simd_cpu_init(0)                              ← XSave/AVX feature detection
-  → enable_smep_smap()                            ← SMEP/SMAP + EFER.NXE per CPUID
-  → syscall_init()                                ← MSR_LSTAR / fixed syscall entry + governance sentinels
-  → KmodInit()                                    ← registry/capability/seats/syscall contract table
-                                                  → KdllInit() resident core services
+  → FPU（不支持就 hcf）
+  → PMM（物理页）
+  → VMM（内核页表，4 级映射；5 级路径编掉了）
+  → SLAB → SLUB kmalloc（16..1024 B）→ SLUB 自检
+  → simd_cpu_init(0)                              ← XSave/AVX 特性探测
+  → enable_smep_smap()                            ← 按 CPUID 开 SMEP/SMAP + EFER.NXE
+  → syscall_init()                                ← MSR_LSTAR / 固定 syscall 入口 + 治理哨兵
+  → KmodInit()                                    ← 注册表/能力/席位/syscall 契约表
+                                                  → KdllInit() 常驻核心服务
 ```
 
-Layer 2: the DynModule graph. Limine passes one module, `boot():/boot/modules.saf`;
-`KmodSafIngest()` parses the archive and registers all 58 `.ko` files in the image pool
-(`kernel.*` marked trusted). `KmodBootLoad()` then loads the 43 boot modules in provider-first
-order (governance auto-pulls dependencies), running bind → apply → init on each.
+第 2 层：DynModule 图。Limine 传一个模块 `boot():/boot/modules.saf`；`KmodSafIngest()` 解析归档，把镜像里 58 个 `.ko` 全注册进镜像池（`kernel.*` 标可信）。然后 `KmodBootLoad()` 按提供者优先的顺序加载 43 个启动模块（治理自动拉依赖），每个走绑定 → 应用 → 初始化。
 
 ```text
 kernel.arch.acpi → kernel.arch.apic → kernel.time.pit/hpet/rtc → kernel.fs.cache
@@ -98,42 +87,25 @@ kernel.arch.acpi → kernel.arch.apic → kernel.time.pit/hpet/rtc → kernel.fs
   → kernel.net.netdev → kernel.net.lwip → kernel.user.init
 ```
 
-Any DynModule can later be injected by name through `KdllInject()` (`kernel.dynlink.v1`);
-see [kernel-dynlink.md](kernel-dynlink.md). `KMOD_SELFTEST` (14 cases) runs single-threaded
-before `sti`. Then the Tier 0
-tail finishes the boot:
+之后任何时候都能用 `KdllInject()` 按名注入 DynModule（`kernel.dynlink.v1`）；见 [kernel-dynlink.md](kernel-dynlink.md)。`KMOD_SELFTEST`（14 个用例）在 `sti` 之前单线程跑完。接着 Tier 0 收尾：
 
 ```text
 PrintFSERIAL=1 → sys_sysinfo_init() → sti
-  → send SCHED_VEC IPI to BSP + other CPUs (scheduler formally takes over)
-  → BSP enters an infinite hlt loop
+  → 给 BSP 和其它 CPU 发 SCHED_VEC IPI（调度器正式接管）
+  → BSP 进 hlt 死循环
 ```
 
-### Three boot pitfalls worth remembering
+### 三个值得记住的启动坑
 
-1. IRQ0 must not be unmasked before the PIT handler exists. The graph therefore keeps
-   `IOAPIC::RemapIRQ(IRQ0→vec32)` in its own component `kernel.arch.irq` (deps: apic, time.pit,
-   arch.smp), and `x86_64_init` starts with `cli`. Otherwise a stray IRQ lands in the "uncaught IRQ →
-   print" path while kprintf holds `ptf_lock`, and the recursive self-deadlock looks like a random
-   boot hang.
-2. The bootstrap stack gets deeper than the old hard-coded chain, because the component graph plus
-   logging is deep. `start.S` installs an explicit 64 KiB `__boot_stack` in `.bss` instead of trusting
-   whatever stack the bootloader left behind.
-3. The init thread has to `cli` before it is enqueued. If an interrupt-driven schedule picks it right
-   after enqueueing, its RIP lands on a half-filled context and the machine dies immediately.
+1. PIT 处理程序还没就位之前，IRQ0 不能开罩。所以图里把 `IOAPIC::RemapIRQ(IRQ0→vec32)` 单独放在自己的组件 `kernel.arch.irq` 里（依赖：apic、time.pit、arch.smp），`x86_64_init` 开头就是 `cli`。否则一条乱入的 IRQ 会在 kprintf 握着 `ptf_lock` 的时候落进「未处理 IRQ → 打印」的路径，递归自死锁看起来就像随机卡启动。
+2. 引导栈比老那串写死的调用链更深，因为组件图加上日志本身就深。`start.S` 在 `.bss` 里显式开了 64 KiB 的 `__boot_stack`，不再信 bootloader 留下的栈。
+3. 初始化线程入队之前必须先 `cli`。要是中断驱动的调度在它刚入队就选中了它，RIP 会落在一份没填完的上下文上，机器当场就死。
 
-## 4. Address spaces and security
+## 4. 地址空间与安全
 
-- The kernel image takes the HHDM offset from Limine; early boot prints `HHDM OFFSET`.
-- KASLR comes from the bootloader alone (`-fPIE/-pie`, randomised at load). The kernel has no
-  randomisation logic of its own. After a build, `cd kernel && make kaslr-check` confirms no 32-bit
-  absolute relocations are left.
-- Userspace and kernel address spaces are separate. `enable_smep_smap()` turns on SMEP and SMAP (kernel
-  access to user pages needs an explicit toggle) and sets EFER.NXE where CPUID allows.
-- Userspace W^X is enforced after ELF loading, per segment `p_flags`: drop W on non-writable segments,
-  add NX on non-executable ones.
-- User/kernel copies in `ua.cpp` validate MM_USER and the 4-level user-half upper bound. Before that,
-  userspace could read and write arbitrary physical memory through the HHDM alias; that's closed.
-- Permission model, plainly: there is no uid/gid, no permission bits, no chmod/access. It is a
-  single-user system, and sensitive operations go through the process-level trust bit `IsTrusted`
-  (kill, exec, cross-process mmap). See [fc-semantics.md](fc-semantics.md) and [syscall.md](syscall.md).
+- 内核镜像从 Limine 拿 HHDM 偏移；早期启动打 `HHDM OFFSET`。
+- KASLR 只靠 bootloader（`-fPIE/-pie`，加载时随机化）。内核自己没有随机化逻辑。构建完之后 `cd kernel && make kaslr-check` 确认没留下 32 位绝对重定位。
+- 用户态和内核地址空间分开。`enable_smep_smap()` 开 SMEP 和 SMAP（内核访问用户页要显式开关），CPUID 允许的地方设 EFER.NXE。
+- 用户态 W^X 在 ELF 加载后按段的 `p_flags` 执行：不可写段去掉 W，不可执行段加 NX。
+- `ua.cpp` 里的用户/内核拷贝校验 MM_USER 和 4 级用户半区上界。在那之前用户态能经 HHDM 别名读写任意物理内存；这个口子堵死了。
+- 权限模型直说：没有 uid/gid，没有权限位，没有 chmod/access。这是单用户系统，敏感操作走进程级信任位 `IsTrusted`（kill、exec、跨进程 mmap）。见 [fc-semantics.md](fc-semantics.md) 和 [syscall.md](syscall.md)。

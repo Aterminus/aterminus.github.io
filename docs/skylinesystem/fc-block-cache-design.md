@@ -1,110 +1,82 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# fc block-level cache design (audit design debt #5)
+# 文件缓存块级缓存设计（审计设计债 #5）
 
-> Status: implementation complete. Steps 1-4 landed; Step 5 decided as
-> keeping the path whole-file API as the small-file fast path (dual-track coexistence, block-level primary).
+> 状态：实现完成。第 1-4 步已落地；第 5 步决定保留整文件 API 作小文件快路径（双轨共存，块级为主）。
 
-## Implementation log
+## 实现记录
 
-| Step | Content | round |
+| 步骤 | 内容 | 轮次 |
 |---|---|---|
-| 1 | Key API skeleton (get/promote/invalidate_block, 16B composite key) | 26 |
-| 2 | fops read path: per-block hit for non-zero offset + per-block promote | 27 |
-| 3 | fops write path: per-block promote + block-range invalidation after hit (prevent stale block entries) | 28 |
-| 4 | invalidate_file (whole-file block invalidation, local explicit delete + cross-core broadcast; host regression proved the broadcast-skips-local gap) | 29-30 |
-| 5 | whole-file path API kept as small-file fast path (dual-track) | 30 |
-| Tests | fc-reg added test_block_cache_basics (promote/get/isolation/invalidate_file) | 30 |
+| 1 | Key API 骨架（get/promote/invalidate_block、16B 复合键） | 26 |
+| 2 | fops 读路径：非零偏移逐块命中 + 逐块 promote | 27 |
+| 3 | fops 写路径：逐块 promote + 命中后按块范围失效（防块条目变旧） | 28 |
+| 4 | invalidate_file（整文件块失效：本核显式删除 + 跨核广播；宿主回归抓出了「广播跳过本核」的缺口） | 29-30 |
+| 5 | 整文件路径 API 保留作小文件快路径（双轨共存） | 30 |
+| 测试 | fc-reg 增加 test_block_cache_basics（promote/get/隔离/invalidate_file） | 30 |
 
-## 1. Target semantics
+## 1. 目标语义
 
-| Current | Target |
+| 现状 | 目标 |
 |---|---|
-| Key = path (one entry per whole file) | Key = (file_id, block#) (independent entry per 4KB block) |
-| promote limited to whole-file reads with offset==0 | reads at any offset/length can promote |
-| Large file read entirely in one go | only accessed blocks are cached (sparse cache) |
-| Write hit requires `offset+wcnt <= out_len` | write hits aligned per block, auto-split across blocks |
+| Key = 路径（一个文件一条） | Key = (file_id, block#)（每个 4KB 块独立条目） |
+| promote 只限 offset==0 的整文件读 | 任意偏移/长度的读都能 promote |
+| 大文件一次全读进来 | 只缓存碰过的块（稀疏缓存） |
+| 写命中要求 `offset+wcnt <= out_len` | 写命中按块对齐，跨块自动拆 |
 
-## 2. Key design
+## 2. Key 设计
 
 ```
-key = file_id(8B) + block_no(8B, 4KB-aligned sector offset >> 3)
+key = file_id(8B) + block_no(8B, 4KB 对齐的扇区偏移 >> 3)
 key_len = 16
 ```
 
-- file_id keeps using `(uint64_t)filedesc` (the write-through path already works this way)
-- ART index needs no change (variable-length keys already supported); path kept as auxiliary (for diagnostics/invalidation broadcast)
-- Compatibility with fc's existing API: `file_cache_get/put/promote/fsync` gain
-  `offset/block` parameter overloads; old path signatures kept as whole-file aliases
-  (internally expanded to a special file_id + block 0 entry or a compatibility shim)
+- file_id 继续用 `(uint64_t)filedesc`（写穿路径本来就是这么做的）
+- ART 索引不用改（本来就支持变长 key）；路径保留作辅助（诊断/失效广播用）
+- 兼容 fc 现有 API：`file_cache_get/put/promote/fsync` 加 `offset/block` 重载参数；旧的路径签名留作整文件别名（内部展开成特殊 file_id + block 0 条目，或走兼容 shim）
 
-## 3. Read/write paths
+## 3. 读/写路径
 
-- Read: `sys_read` first computes the block list covered by [offset, offset+count) →
-  per-block get → memory-copy hits, per-block disk read + promote misses
-  (small reads ≤ 2KB still go direct-read to avoid cache thrash, threshold reuses FC_TINY_FILE_THRESHOLD)
-- Write: write-through keeps current semantics (re-verified,
-  fops.cpp:110-144 flow unchanged), only the hit-decision key changes from path to
-  (file_id, block)
-- fsync/writeback: the file_id write-through is unchanged; the entry-level
-  dirty bit drops from whole-file granularity to block granularity
+- 读：`sys_read` 先算 [offset, offset+count) 覆盖的块列表 → 逐块 get → 命中内存拷贝，未命中逐块读盘 + promote（≤2KB 的小读仍直读，避免缓存反复换入换出，阈值复用 `FC_TINY_FILE_THRESHOLD`）
+- 写：写穿保持现有语义（复核过，fops.cpp:110-144 的流程不变），只是命中判定的键从路径换成 (file_id, block)
+- fsync/回写：按 file_id 写穿不变；条目级脏位从整文件粒度降到块粒度
 
-## 4. Consistency
+## 4. 一致性
 
-- Cross-CPU invalidation: `file_cache_invalidate` changes from path broadcast to
-  (file_id, block range) broadcast (ART prefix delete)
-- O_TRUNC/file deletion: invalidate the whole file_id range (prefix delete supports this naturally)
-- Concurrency: per-entry pin/refcount and the FC_STATE machine carried over; block entries are smaller,
-  LRU eviction granularity is finer (eviction no longer drops the whole file's prefix)
+- 跨 CPU 失效：`file_cache_invalidate` 从路径广播改成 (file_id, 块范围) 广播（ART 前缀删除）
+- O_TRUNC/删除文件：失效整个 file_id 范围（前缀删除天然支持）
+- 并发：逐条目 pin/引用计数和 FC_STATE 状态机沿用；块条目更小，LRU 淘汰粒度更细（不再一淘汰就丢掉整个文件的前缀）
 
-## 5. Migration steps (suggested order)
+## 5. 迁移步骤（建议顺序）
 
-1. fc.h/fc.cpp add block-key overloads + file_id parsing (compatibility layer, golden unbroken)
-2. fops read path per-block promote (fc-reg host regression adds cross-block read cases)
-3. fops write path block hit (fc-reg adds cross-block writeback cases)
-4. Invalidation broadcast switches to range prefix delete (fc-mt concurrency cases extended)
-5. whole-file path demoted to a compatibility shim or removed
+1. fc.h/fc.cpp 加块键重载 + file_id 解析（兼容层，golden 不破）
+2. fops 读路径逐块 promote（fc-reg 宿主回归加跨块读用例）
+3. fops 写路径块命中（fc-reg 加跨块回写用例）
+4. 失效广播改成范围前缀删除（fc-mt 并发用例扩展）
+5. 整文件路径降级为兼容 shim 或删掉
 
-## 6. Verification gating
+## 6. 验证门禁
 
-- tests/fc/regression.cpp adds: cross-block read hit/miss, cross-block writeback,
-  block-level invalidation broadcast, large-file sparse cache (memory-usage assertion)
-- Full golden + 30-minute soak (ping 169 baseline)
+- tests/fc/regression.cpp 加：跨块读命中/未命中、跨块回写、块级失效广播、大文件稀疏缓存（内存占用断言）
+- 全量 golden + 30 分钟长跑（ping 169 基线）
 
-## 7. Invariant: cached blocks are block prefixes (bug found 2026-10-07)
+## 7. 不变量：缓存的块必须是块前缀（2026-10-07 抓到的 bug）
 
-A block entry is keyed by `(file_id, block#)` and the hit path indexes it with
-the caller's *within-block* offset:
+块条目按 `(file_id, block#)` 做键，命中路径再用调用方的**块内偏移**去索引它：
 
 ```c
 void *bdata = file_cache_get_block(..., first_block + b, ...);   /* bdata = ? */
 size_t from = (cur_offset + b * BLOCK_SZ) % BLOCK_SZ;
-CopyToUser(buf, bdata + from, chunk);        /* assumes bdata starts at the block */
+CopyToUser(buf, bdata + from, chunk);        /* 这里假定 bdata 从块边界开始 */
 ```
 
-That only works if the promoted buffer really starts at the block boundary. The
-original promote loop sliced a hardware read into per-block chunks and promoted
-every chunk, including the first one when the read started mid-block — so a
-54-byte read at within-block offset 2644 was cached as "block N", and any later
-read in block N whose offset satisfied `from < 54` got those 54 bytes back at
-the wrong address. Silent data corruption, not a crash.
+这只有在 promote 的缓冲确实从块边界开始时才成立。最初的 promote 循环把一次硬件读切成逐块的小块，每一块都 promote，包括读从块中间开始时的那第一块——于是块内偏移 2644 处的 54 字节读被缓存成「块 N」，之后任何落在块 N 且 `from < 54` 的读，都会在这 54 字节被放错位置的情况下拿到数据。静默数据损坏，不会崩。
 
-It stayed hidden because reads used to be few and large. The per-glyph TTF
-loader is what exposed it: glyph slices are ~500 B, so a 4 KB block holds ~8 of
-them and consecutive loads poisoned each other — outlines came back garbage,
-`stbtt` rasterized absurd bounding boxes, and both vCPUs were found spinning in
-`stbtt__v_prefilter` while the console client hung at boot.
+以前没暴露是因为读得少、读得大。逐字形的 TTF 加载器把它翻了出来：字形切片只有约 500 B，一个 4 KB 块里塞约 8 个，相邻两次加载互相污染——轮廓读出来是垃圾，`stbtt` 光栅化出离谱的包围盒，两个 vCPU 都卡在 `stbtt__v_prefilter` 里空转，控制台客户端启动即挂。
 
-Fixes:
+修法：
 
-- promote: only chunks with `(cur_offset + off) % BLOCK_SZ == 0` are cached
-  (read path and write path — the write path had the same loop).
-- file_id: the block key used `(uint64_t)FD->filedesc`, which is a pointer
-  that `kmalloc` hands straight back to the next `open()` after a close. Two
-  different files could therefore share block keys. `fd_t` now carries a
-  monotonic `file_uid` (assigned in `sys_fopen`, preserved by `fd_manager_dup`)
-  and every cache call uses that instead.
-- user side: the TTF loader reads glyph slices from the block start and
-  copies the slice out, so it is correct even against an unpatched cache — and
-  aligned reads are also the shape the cache promotes best.
+- promote：只有 `(cur_offset + off) % BLOCK_SZ == 0` 的小块才缓存（读路径和写路径——写路径有同样的循环）。
+- file_id：块键原来用 `(uint64_t)FD->filedesc`，这是个指针，`kmalloc` 在 close 之后会把它原样分给下一次 `open()`。两个不同的文件因此可能共用块键。`fd_t` 现在带一个单调递增的 `file_uid`（`sys_fopen` 里分配，`fd_manager_dup` 保留），所有缓存调用改用它。
+- 用户侧：TTF 加载器从块起点读起再把切片拷出来，所以就算缓存没打补丁它也是对的——而且对齐读本来就是缓存最擅长 promote 的形状。

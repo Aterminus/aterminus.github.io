@@ -1,22 +1,20 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# Commit message conventions
+# 提交信息约定
 
-Same numbering as the tags in [release.md](release.md): `v<year>.<month>.<n>`.
+编号规则跟 [release.md](release.md) 里的 tag 一致：`v<year>.<month>.<n>`。
 
-Every commit starts with a type prefix and a short description. `fix/sched` and `fix(driver):` are
-both fine as styles; what matters is the prefix being present.
+每条提交信息都以类型前缀开头，后面跟一句短描述。`fix/sched` 和 `fix(driver):` 两种写法都行，关键是前缀要在。
 
-| Prefix | Meaning |
+| 前缀 | 含义 |
 |---|---|
-| `fix` | defect fix (correctness, race, data loss) — include the root cause and how it was verified |
-| `feat` | new feature, driver or interface |
-| `perf` | performance work — include before/after numbers and the environment measured on |
-| `refactor` | structural change, no behavior change |
-| `docs` | documentation or wording corrections |
-| `test` | tests and gates (tests/, golden, CI) |
-| `hygiene` | dead code, naming, spelling, repository tidying |
+| `fix` | 缺陷修复（正确性、竞态、数据丢失）——写清根因和怎么验证的 |
+| `feat` | 新功能、驱动或接口 |
+| `perf` | 性能相关——附改前改后的数字和测量环境 |
+| `refactor` | 结构调整，不改行为 |
+| `docs` | 文档或措辞更正 |
+| `test` | 测试与门禁（tests/、golden、CI） |
+| `hygiene` | 死代码、命名、拼写、仓库整理 |
 
-The old `efix` (emergency fix), `a` (uncategorized) and `smol` (small change) prefixes are retired;
-those commits fall under `fix`, `refactor` or `hygiene` now.
+以前用过的 `efix`（紧急修复）、`a`（未分类）、`smol`（小改动）三个前缀已经废掉，这类提交现在归到 `fix`、`refactor` 或 `hygiene`。

@@ -1,58 +1,51 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# File-cache semantics: what is actually implemented
+# 文件缓存语义：实际实现了什么
 
-The goal list asks for "full semantics" on the file cache: writeback, dirty pages, fsync, OOM
-reclamation, permissions. This file goes through the list against the code and the tests that cover it.
-Status means: `yes` = implemented and tested, `partial` = implemented but not specifically tested,
-`no` = missing.
+目标清单对文件缓存提的是「完整语义」：回写、脏页、fsync、OOM 回收、权限。这篇拿代码和覆盖它的测试逐条对一遍。状态含义：`有` = 已实现且有测试，`部分` = 实现了但没有专门测，`无` = 没有。
 
-## 1. Writeback, dirty pages, fsync
+## 1. 回写、脏页、fsync
 
-| Semantics | Status | Evidence |
+| 语义 | 状态 | 证据 |
 |---|---|---|
-| dirty-page tracking | yes | `fc.cpp` per-entry `is_dirty` plus the global `dirty_cache_bytes` counter (L576/1048/1086) |
-| background writeback (idle) | partial | `fc_idle.cpp` idle_handler flushes in batches, batch size is dynamic (total entries/4, clamped 16..64). The mechanism exists but production doesn't drive it: idle flushing depends on the tick being wired |
-| writeback callback | yes | `writeback_cb(key, key_len, data, data_len)` calls into `fd.cpp file_cache_writeback_callback`; the callback is complete and `test_flush_writeback_content` checks the written bytes |
-| fsync | yes | `file_cache_fsync` collects dirty entries per file_id, runs the callback, clears the dirty flag on success. Production path: `sys_fclose` and process exit (`fd_manager_destroy`) both flush before closing (file_id is the filedesc pointer, same as the promote key) |
-| writeback retry / failure state | yes | `writeback_retries` counter; at 5 the entry goes to `FC_STATE_WRITEBACK_FAILED`, and retry waits out a 30 s cooldown |
-| I/O congestion adaptation | yes | io_congestion ≥90 stops flushing, ≥70 batch=1, ≥30 batch/4 (fc_idle.cpp:159-161); the dirty-ratio bound moves with congestion, 80-congestion/2 upper and 20 lower (fc.cpp:1103-1105) |
-| eviction never drops dirty pages | yes | eviction only picks `!is_dirty` (fc_idle.cpp:175/229/284); entries with a failed writeback are left alone; broadcast invalidation writes back before removing |
-| ext4-layer dirty blocks | yes | `ext4_blockdev` dirty_list + `ext4_block_cache_flush` (ext4_blockdev.cpp:469); jbd dirty superblock writeback (ext4_journal.cpp:442) |
-| FatFs dirty sectors | yes | `FA_DIRTY` window writeback (ff.cpp:4025 and around) |
+| 脏页跟踪 | 有 | `fc.cpp` 里每条目的 `is_dirty` 加全局 `dirty_cache_bytes` 计数（L576/1048/1086） |
+| 后台回写（idle） | 部分 | `fc_idle.cpp` 的 idle_handler 分批刷，批量动态算（总条目/4，钳在 16..64）。机制在，但生产路径没驱动它：idle 刷盘依赖 tick 接通 |
+| 回写回调 | 有 | `writeback_cb(key, key_len, data, data_len)` 调 `fd.cpp` 的 `file_cache_writeback_callback`；回调是完整的，`test_flush_writeback_content` 核对写入的字节 |
+| fsync | 有 | `file_cache_fsync` 按 file_id 收集脏条目、跑回调、成功清脏位。生产路径：`sys_fclose` 和进程退出（`fd_manager_destroy`）关闭前都刷（file_id 就是 filedesc 指针，和 promote 的 key 同一个） |
+| 回写重试/失败状态 | 有 | `writeback_retries` 计数；到 5 次条目转 `FC_STATE_WRITEBACK_FAILED`，重试要等 30 秒冷却 |
+| I/O 拥塞自适应 | 有 | io_congestion ≥90 停刷，≥70 批量=1，≥30 批量/4（fc_idle.cpp:159-161）；脏页比例上界跟着拥塞走，上限 80-congestion/2、下限 20（fc.cpp:1103-1105） |
+| 淘汰永不动脏页 | 有 | 淘汰只挑 `!is_dirty`（fc_idle.cpp:175/229/284）；回写失败的条目也不碰；广播失效先回写再摘除 |
+| ext4 层脏块 | 有 | `ext4_blockdev` 的 dirty_list + `ext4_block_cache_flush`（ext4_blockdev.cpp:469）；jbd 脏超级块回写（ext4_journal.cpp:442） |
+| FatFs 脏扇区 | 有 | `FA_DIRTY` 窗口回写（ff.cpp:4025 附近） |
 
-So dirty pages, the writeback callback and fsync are all live in production, through fclose and the
-implicit flush at process exit. Background idle flushing is the one still waiting on tick wiring.
-Two things are not verified: dirty data surviving a power loss (that rides on the ext4 journal
-crash-recovery path, which has no test), and fsync correctness when several threads fsync the same file.
+所以脏页、回写回调、fsync 在生产路径上都是活的，走 fclose 和进程退出时的隐式刷盘。只有后台 idle 回写还在等 tick 接线。
 
-## 2. OOM reclamation
+两件事没验证：掉电后脏数据能不能保住（这靠 ext4 日志的崩溃恢复路径，没有测试），以及多线程同时对同一文件 fsync 时对不对。
 
-| Semantics | Status | Evidence |
+## 2. OOM 回收
+
+| 语义 | 状态 | 证据 |
 |---|---|---|
-| FC allocation failure path | yes | `FC_CACHE_ENTRY_ALLOC` failures are counted and recovered at the allocation sites in fc.cpp; the fc regression suite injects OOM |
-| dirty-page reclamation (swap analogue) | no | there are no anonymous pages and no swap: this system doesn't page out userspace. Dirty pages can be written back, not reclaimed. That's an architectural boundary, not a defect |
-| eviction trigger | yes | capacity quota plus an io_congestion-driven eviction scan (fc_idle.cpp) |
+| FC 分配失败路径 | 有 | `FC_CACHE_ENTRY_ALLOC` 失败有计数并在 fc.cpp 的分配点恢复；fc 回归套件注入过 OOM |
+| 脏页回收（swap 的对应物） | 无 | 没有匿名页也没有 swap：这个系统不换出用户态页。脏页可以回写，不能回收。这是架构边界，不是缺陷 |
+| 淘汰触发 | 有 | 容量配额，加上 io_congestion 驱动的淘汰扫描（fc_idle.cpp） |
 
-## 3. Permissions
+## 3. 权限
 
-| Semantics | Status | Evidence |
+| 语义 | 状态 | 证据 |
 |---|---|---|
-| process trust bit | yes | `IsTrusted` checks at kill (task.cpp:44), exec (exec.cpp:296), cross-process mmap (task.cpp:142) and the kernel-process guard (task.cpp:51) |
-| uid/gid, file permission bits, chmod, access | no | not implemented. Single-user system, no POSIX permission model. README and docs should say so rather than leave it implied |
-| file-access isolation | partial | only the process-level trust bit; no per-file ACL |
+| 进程可信位 | 有 | `IsTrusted` 检查：kill（task.cpp:44）、exec（exec.cpp:296）、跨进程 mmap（task.cpp:142）和内核进程守卫（task.cpp:51） |
+| uid/gid、文件权限位、chmod、access | 无 | 没实现。单用户系统，没有 POSIX 权限模型。README 和文档应该明说，别让人自己猜 |
+| 文件访问隔离 | 部分 | 只有进程级可信位；没有按文件的 ACL |
 
-## 4. ext4 consistency
+## 4. ext4 一致性
 
-Transaction commit (`ext4_trans_*`), the jbd journal (ext4_journal.cpp 941/1263 dirty blocks plus
-superblock) and the block-cache dirty list are implemented. The crash-recovery path has never been
-tested with a power-loss injection, though; that needs QEMU hard power-off plus a reboot and fsck.
+事务提交（`ext4_trans_*`）、jbd 日志（ext4_journal.cpp 941/1263 的脏块加超级块）和块缓存的脏表都实现了。但崩溃恢复路径从来没做过掉电注入测试；那需要 QEMU 硬断电、再重启、跑 fsck。
 
-## 5. Left open
+## 5. 还开着的口子
 
-1. fsync concurrency test: several threads on one file, as an extension of the fc regression suite.
-2. Power-loss recovery test: write halfway, hard-kill QEMU, reboot, remount, check the result.
-3. Document the permission model: README should state no uid/gid and that the trust bit takes its place.
-4. Writeback failure leading to retry is already handled at fd.cpp:260. The first draft of this audit
-   listed it as missing; corrected on review.
+1. fsync 并发测试：多线程同刷一个文件，作为 fc 回归套件的延伸。
+2. 掉电恢复测试：写一半，硬杀 QEMU，重启，重新挂载，检查结果。
+3. 文档写清权限模型：README 里要写明没有 uid/gid，由可信位顶替。
+4. 回写失败触发重试在 fd.cpp:260 已经处理了。本审计的初稿把它列成缺失，复核时改正。

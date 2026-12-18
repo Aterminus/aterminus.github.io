@@ -3,7 +3,7 @@
 
 # DOS VM：单核可逆退出 IA-32e 并在桌面运行 16 位程序
 
-> 状态：已实现并在 QEMU 实机验证通过（`dosvm_trip_gate.py` 多次 PASS）。
+> 状态：已实现并在 QEMU 实机验证通过（`tools/bin/dosvm_trip_gate` 多次 PASS）。
 > 现已能装载真实 `.COM`/`.EXE`，提供 INT 21h/10h/16h、可挂起可恢复的
 > 16 位上下文，以及经宿主 VFS 的双向文件 I/O（16 位程序用自己的
 > `DS:DX` 缓冲区读写桌面文件系统）。
@@ -59,8 +59,8 @@ x86_64 long mode            long mode (IA-32e, LMA=1)
 | 层 | 文件 | 职责 |
 |---|---|---|
 | **Tier0** | `kernel/include/arch/x86_64/smp/cpu_offline.h`<br>`kernel/modules/x86_64/smp/cpu_offline.cpp`<br>`lapic/lapic.cpp`<br>`kernel/src/arch/x86_64/vmm/vmm.cpp`<br>`schedule/{sched,task}.cpp`<br>`syscall/{task,exec}.cpp` | 掩码**状态** `g_cpu_offline_mask{,_hi}` + 内联读 `cpu_is_offline()` + `smp_lapic_is_offline()`；`LAPIC::IPI` 底层统一过滤（**仅 0xF0 放行**）；`IPIAll/IPIOthers` 改逐核发送；TLB shootdown 的 `SendTarget` 在 ACK 计数**之前**跳过 offline 核；调度/唤醒/选核全部跳过。**不含任何 `dosvm_*` 符号** |
-| **DynModule** | `kernel/modules/x86_64/dosvm/dosvm.cpp`<br>`programs/dos/trampoline.nasm`<br>`kernel/include/arch/x86_64/dosvm/dosvm_trampoline.h`（生成物）<br>`res/scripts/gen_dosvm_trampoline.py`<br>`kernel/src/mem/pmm.cpp` | 单一的 **kernel.arch.dosvm.ko**（原 Tier1 实现 + 原 Tier2 门面合并，从 modules.saf 加载）：装载 blob、0xF0 IPI handler、状态机、影屏、8 个 C 导出函数，并用 `KCOMPONENT_EXPORT_SYSCALL` 直接注册 **210/211/212/213/214**；init 里 `KdllInject` 注入 `kernel.mem.pmm`/`kernel.arch.acpi` |
-| **L3** | `programs/dos/main.cpp` + `Makefile`<br>`programs/Makefile` / `build_os_pkg.py`<br>`programs/desktop/main.cpp` | 80×25 CP437 8×8 位图字体 + VGA16 色窗口客户端；开始菜单 + `Ctrl+Alt+T` |
+| **DynModule** | `kernel/modules/x86_64/dosvm/dosvm.cpp`<br>`programs/dos/trampoline.nasm`<br>`kernel/include/arch/x86_64/dosvm/dosvm_trampoline.h`（生成物）<br>`tools/bin/gen_dosvm_trampoline`<br>`kernel/src/mem/pmm.cpp` | 单一的 **kernel.arch.dosvm.ko**（原 Tier1 实现 + 原 Tier2 门面合并，从 modules.saf 加载）：装载 blob、0xF0 IPI handler、状态机、影屏、8 个 C 导出函数，并用 `KCOMPONENT_EXPORT_SYSCALL` 直接注册 **210/211/212/213/214**；init 里 `KdllInject` 注入 `kernel.mem.pmm`/`kernel.arch.acpi` |
+| **L3** | `programs/dos/main.cpp` + `Makefile`<br>`programs/Makefile` / `tools/bin/build_os_pkg`<br>`programs/desktop/main.cpp` | 80×25 CP437 8×8 位图字体 + VGA16 色窗口客户端；开始菜单 + `Ctrl+Alt+T` |
 
 共享契约：`kernel/include/arch/x86_64/dosvm/dosvm_contract.h`。
 
@@ -68,7 +68,7 @@ x86_64 long mode            long mode (IA-32e, LMA=1)
 
 `kernel/Makefile` 对 builtin 树里所有 `.asm` 强制 `-f elf64` 并链接进高半内核；
 `org` 不生效，产物无法拷到 0x70000 执行。因此用 NASM `-f bin` 编成 flat binary，
-再由 `gen_dosvm_trampoline.py` 生成 C 数组头文件（已提交，正常构建不依赖
+再由 `tools/bin/gen_dosvm_trampoline` 生成 C 数组头文件（已提交，正常构建不依赖
 NASM/Python），DynModule init 时 `memcpy` 到物理 0x70000。
 
 ## 4. 用户态 ABI
@@ -207,7 +207,7 @@ ip/cs/flags，`[bp-2..bp-16]` = ax,bx,cx,dx,si,di,ds,es）；`com_resume`
 
 ## 7. 验证证据
 
-`res/scripts/test/dosvm_trip_gate.py`（QEMU q35 / `-cpu max` / 2048M / `-smp 4`）：
+`tools/bin/dosvm_trip_gate`（QEMU q35 / `-cpu max` / 2048M / `-smp 4`）：
 等待 `[dosvm] ready` + `[dosvm] dynlink:` 标记 → 等桌面主循环就绪 → `Ctrl+Alt+T` → 抓串口
 `[dosvm] trip OK` → 可选 `--screenshot` / `--dump-shadow`。
 
@@ -258,8 +258,8 @@ ip/cs/flags，`[bp-2..bp-16]` = ax,bx,cx,dx,si,di,ds,es）；`com_resume`
 ```bash
 wsl -e bash -lc 'cd /mnt/c/ZSY/SkylineSystem && make -j8'
 wsl -e bash -lc 'cd /mnt/c/ZSY/SkylineSystem && make -C programs'
-python3 res/scripts/test/dosvm_trip_gate.py --wait 150 \
+tools/bin/dosvm_trip_gate --wait 150 \
     --screenshot C:/ZSY/SkylineSystem/dosvm_screen.ppm
 # 修改 trampoline 后需重新生成字节数组：
-python3 res/scripts/gen_dosvm_trampoline.py    # 需在 WSL 内（依赖 nasm）
+tools/bin/gen_dosvm_trampoline    # 需在 WSL 内（依赖 nasm）
 ```

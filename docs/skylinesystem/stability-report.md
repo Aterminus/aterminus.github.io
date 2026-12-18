@@ -1,249 +1,171 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# Kernel components: stability and performance measurements
+# 内核组件：稳定性与性能实测
 
-How the numbers in this file were produced: the kernel's real sources (`kernel/src/mem/heap.cpp` and
-friends) are moved to a WSL/Linux host, and only hardware-dependent pieces — page allocation, spinlocks, logging,
-`cli` — are replaced with shims (`tests/common/`, list in `tests/README.md`). Then the suites run
-randomised chaos, timed stress and a few minimal deterministic regressions.
+这份文件里的数字是这么来的：把内核真实源码（`kernel/src/mem/heap.cpp` 等）搬到 WSL/Linux 宿主上，只把依赖硬件的部分——页分配、自旋锁、日志、`cli`——换成垫片（`tests/common/`，清单在 `tests/README.md`）。然后套件跑随机混沌、定时压力和少量最小确定性回归。
 
-Everything below comes from `tests/` on Ubuntu 24.04, g++ 14, `-O2`, single-threaded. `cd tests &&
-bash ci.sh` reproduces it in one command. Seeds are hardcoded (slub `0x9e3779b97f4a7c15`, fc
-`0x2545f4914f6cdd1d`, sched `0xdeadbeefcafebabe`), so failures replay.
+下面所有内容都出自 `tests/`，环境是 Ubuntu 24.04、g++ 14、`-O2`、单线程。`cd tests && bash ci.sh` 一条命令复现。种子写死（slub `0x9e3779b97f4a7c15`、fc `0x2545f4914f6cdd1d`、sched `0xdeadbeefcafebabe`），所以失败能重放。
 
-Scope: single-threaded, no interrupt preemption, pages from libc. SMP concurrency semantics are outside
-this measurement, see §4.
+范围：单线程、没有中断抢占、页来自 libc。SMP 并发语义不在这次测量范围内，见 §4。
 
 ```bash
 cd tests && bash ci.sh         # slub + slub-poison + fc + fc-reg + sched
 ```
 
-## 1. SLUB / SLAB heap
+## 1. SLUB / SLAB 堆
 
-Real source: `kernel/src/mem/heap.cpp`.
+真实源码：`kernel/src/mem/heap.cpp`。
 
-### 1.1 Chaos, randomised parameters
+### 1.1 混沌，随机参数
 
-Two phases of 2 million random operations: 45% `kmalloc` (1..4096 B, canary filled), 35% random free,
-10% `krealloc` (1..8192 B, old content verified), 10% canary spot checks. Measured 2026-09-27.
+两个阶段各 200 万次随机操作：45% `kmalloc`（1..4096 B，填 canary），35% 随机释放，10% `krealloc`（1..8192 B，校验旧内容），10% canary 抽查。2026-09-27 测量。
 
-| Phase | Operations | Canary checks | Failures | Live pages |
+| 阶段 | 操作数 | canary 检查 | 失败 | 常驻页 |
 |---|---|---|---|---|
-| phase 1 | 2,000,000 | 217,075 | 0 | 17 |
-| phase 2 | 2,000,000 | 434,781 | 0 | 17 |
+| 阶段 1 | 2,000,000 | 217,075 | 0 | 17 |
+| 阶段 2 | 2,000,000 | 434,781 | 0 | 17 |
 
-Zero failures, and the page count is identical across phases. Those 17 pages are the steady-state pool:
-SLUB active slabs per size class plus the SLAB page pool. `dump_live_pages()` prints each page's
-allocation site. A two-phase delta of zero means no leak.
+零失败，两阶段页数一致。那 17 页是稳态池：SLUB 各尺寸类的活跃 slab 加 SLAB 页池。`dump_live_pages()` 打印每页的分配点。两阶段增量为零说明没有泄漏。
 
-### 1.2 Boundary, semantics, negative tests
+### 1.2 边界、语义、负向测试
 
-| Test | Result |
+| 测试 | 结果 |
 |---|---|
-| 25 sizes (0..65536B) ×32: all non-null, no duplicate addresses, all 16-aligned | PASS |
-| krealloc shrink/grow/large shrink/same size: content preserved; `krealloc(ptr,0)=NULL`; `krealloc(NULL,n)` | PASS |
-| kcalloc multiplication wraparound (`1<<40 × 1<<12` and friends) | all rejected (NULL) |
-| OOM injection on page allocation: `kmalloc(8192)`→NULL, krealloc keeps the old block, cold-cache `SLUB::Alloc`→NULL, recovers after removal | PASS |
-| Double free → SIGABRT, verified in a forked child | ACTIVE |
-| Redzone out-of-bounds write (`-DSLAB_DEBUG_POISON`, `SLAB::Alloc(512)` writes `p+512` over the magic) | ACTIVE |
+| 25 种尺寸（0..65536B）×32：全非空、无重复地址、全部 16 对齐 | PASS |
+| krealloc 缩/扩/大缩小/同尺寸：内容保留；`krealloc(ptr,0)=NULL`；`krealloc(NULL,n)` | PASS |
+| kcalloc 乘法回绕（`1<<40 × 1<<12` 之类） | 全部拒绝（NULL） |
+| 页分配注 OOM：`kmalloc(8192)`→NULL，krealloc 保留旧块，冷缓存 `SLUB::Alloc`→NULL，撤掉注入后恢复 | PASS |
+| 二次释放 → SIGABRT，在 fork 出来的子进程里验证 | 生效 |
+| 红区越界写（`-DSLAB_DEBUG_POISON`，`SLAB::Alloc(512)` 写 `p+512` 压过魔数） | 生效 |
 
-### 1.3 Latency, 128B class, rdtsc per op, TSC calibrated
+### 1.3 延迟，128B 类，逐操作 rdtsc，TSC 已校准
 
-| Load | P50 | P95 | P99 | max |
+| 负载 | P50 | P95 | P99 | 最大 |
 |---|---|---|---|---|
-| No pressure | 91 ns | 96 ns | 131 ns | 11.7 ms (first round: vector growth and first-touch page faults) |
-| High load (100k live 256B blocks) | 90 ns | — | 130 ns | 157 µs |
-| Second round (hot cache) | 91 ns | — | 131 ns | 293 µs (reproduced) |
+| 无压力 | 91 ns | 96 ns | 131 ns | 11.7 ms（第一轮：向量扩容和首次触页缺页） |
+| 高负载（10 万个存活的 256B 块） | 90 ns | — | 130 ns | 157 µs |
+| 第二轮（热缓存） | 91 ns | — | 131 ns | 293 µs（复现） |
 
-The tail is host thread preemption, not the allocator. Second round showed zero slow-path hits (the
-128B slab was already hot) yet ~160 outliers above 10µs, max ~1.6ms. rdtsc measures wall clock, so preempted
-time lands in the sample. P50 and P99 of the allocator itself are unaffected.
+尾巴是宿主线程抢占，不是分配器。第二轮慢路径命中为零（128B 的 slab 早就热了），却有约 160 个超过 10µs 的离群点、最大约 1.6ms。rdtsc 量的是墙钟，被抢占的时间就会落进样本。分配器自己的 P50 和 P99 不受影响。
 
-### 1.4 Per-class throughput
+### 1.4 各尺寸类吞吐
 
-One op = a kmalloc+kfree pair, batch timing, 50k warmup, sink accumulation against dead-code elimination, three runs.
+一次操作 = 一对 kmalloc+kfree，批量计时，前置 5 万次热身，用 sink 累加防死代码消除，跑三次。
 
-| Class | 16B | 32B | 64B | 128B | 256B | 512B | 1024B | krealloc 64→128 |
+| 类 | 16B | 32B | 64B | 128B | 256B | 512B | 1024B | krealloc 64→128 |
 |---|---|---|---|---|---|---|---|---|
-| M ops/s | 12.44 | 12.50 | 12.42 | 12.47 | 12.30 | 12.52 | 12.47 | 5.98 |
+| 百万次操作/秒 | 12.44 | 12.50 | 12.42 | 12.47 | 12.30 | 12.52 | 12.47 | 5.98 |
 
-Three-run range 11.45-12.52 M ops/s. The 8.8M figure published earlier came from an op definition that
-included one `steady_clock` call per iteration; that one is retired and this table stands. The old
-"same order of magnitude as glibc, not a bottleneck" conclusion is withdrawn too: glibc was never measured
-on this machine, and throughput alone doesn't prove anything about bottlenecks (that needs a kernel-side
-profile, see `stability-audit.md` §5).
+三次的范围是 11.45–12.52 M ops/s。之前发布的 8.8M 那个数，来自每次迭代多包了一次 `steady_clock` 的口径；那个数作废，以这张表为准。旧说的「和 glibc 同量级，不是瓶颈」也收回：glibc 没在这台机器上量过，而且光凭吞吐说明不了瓶颈（那要内核侧 profile，见 `stability-audit.md` §5）。
 
-### 1.4b Multithreaded (slub-mt, 4 host threads = 4 virtual CPUs)
+### 1.4b 多线程（slub-mt，4 个宿主线程 = 4 个虚拟 CPU）
 
-| Phase | Result |
+| 阶段 | 结果 |
 |---|---|
-| A, no contention (independent chaos, 500k ops each) | 0 residual, 0 failures |
-| B, cross-thread free (ring passing, 200k ops each) | 0 residual, 0 failures; exercises the real cross-CPU free path and lock contention |
-| C, same-cache contention (4 threads on 128B for 5s) | 10.70M ops/s against a 12.4M single-thread baseline, -14% |
-| TSAN | no functional failures; the theoretical race reports are known (cross-CPU free tail, reclaimed slab read window) and never fired in chaos, see audit §0 |
+| A，无争用（各自的混沌，各 50 万次操作） | 0 残留，0 失败 |
+| B，跨线程释放（环上传递，各 20 万次操作） | 0 残留，0 失败；练到了真正的跨 CPU 释放路径和锁争用 |
+| C，同缓存争用（4 线程抢 128B 跑 5s） | 10.70M ops/s，对单线程基线 12.4M 是 -14% |
+| TSAN | 无功能失败；报出来的理论竞态是已知的（跨 CPU 释放的尾段、已回收 slab 的读窗口），混沌里从未触发，见审计 §0 |
 
-### 1.5 Fragmentation
+### 1.5 碎片
 
-Internal fragmentation at class granularity is 130.7%, mostly the >1024B path (1025B → 4096B). Over ten
-rounds of 50k-op chaos the page count stayed flat at 5354 → 5354, and each round kept at least 4MB
-largest-free. That is a steady state with no growth and no fragmentation trend; SLUB's loss inside its
-own classes (≤1024) is small. It's an allocation-granularity characteristic, not a leak — page-count
-conservation plus available large blocks is the evidence.
+按类粒度的内部碎片是 130.7%，大头是 >1024B 的路径（1025B → 4096B）。十轮 5 万次操作的混沌，页数平在 5354 → 5354，每轮都保有至少 4MB 的最大空闲块。这是没有增长、没有碎片化趋势的稳态；SLUB 在自身类内（≤1024）的损耗很小。这是分配粒度的特征，不是泄漏——证据就是页数守恒加大块可用。
 
-### 1.5b Redzone negatives (slub-poison, standalone `-DSLAB_DEBUG_POISON`)
+### 1.5b 红区负向（slub-poison，独立 `-DSLAB_DEBUG_POISON`）
 
-| Test | Result |
+| 测试 | 结果 |
 |---|---|
-| oob +64 / +128 / +512 / +1024, writing `p+usable` over the tail redzone | 4/4 ACTIVE |
-| oob -8, front out-of-bounds | N/A: the current layout only has a tail redzone (`obj_size = usable + 8B`). No head redzone exists; recorded as a limitation |
+| 越界 +64 / +128 / +512 / +1024，写 `p+usable` 压尾红区 | 4/4 生效 |
+| 越界 -8，前部越界 | 不适用：目前布局只有尾红区（`obj_size = usable + 8B`），没有头红区；记为限制 |
 
-### 1.6 What this does and does not show
+### 1.6 这说明了什么、没说明什么
 
-Inside a single-threaded shim with no interrupt preemption and libc-provided pages, SLUB/SLAB is
-correct in the covered scope: memory safety including negative detection, boundary semantics, OOM
-behaviour. SMP concurrency, real preemption and long-run fragmentation are not verified by this suite
-and are not claimed.
+在单线程垫片、无中断抢占、页来自 libc 的环境下，SLUB/SLAB 在覆盖到的范围里是对的：内存安全（含负向检测）、边界语义、OOM 行为。SMP 并发、真实抢占和长时间碎片化这个套件没验证，也不声称。
 
-## 2. File cache (fc.cpp + art.c): three memory-safety defects, all fixed
+## 2. 文件缓存（fc.cpp + art.c）：三个内存安全缺陷，全部已修
 
-`kernel/modules/common/fs/fc.cpp` and `kernel/src/klib/algorithm/art.c` are compiled for
-real (only the shim layer is replaced), along with `heap.cpp`:
-four per-CPU cache instances, 200 logical file keys, 400k random operations weighted across
-promote/get/put/invalidate/idle_handler, with canary content checks, per-operation ART consistency
-inspection, generational double-free tracking, ASAN poisoning and GDB hardware watchpoints.
+`kernel/modules/common/fs/fc.cpp` 和 `kernel/src/klib/algorithm/art.c` 都是拿真实源码编的（只换垫片层），加上 `heap.cpp`：四个 per-CPU 缓存实例、200 个逻辑文件键、40 万次在 promote/get/put/invalidate/idle_handler 间加权分布的随机操作，带 canary 内容校验、逐操作 ART 一致性检查、分代二次释放追踪、ASAN poisoning 和 GDB 硬件观察点。
 
-### 2.1 The defects
+### 2.1 缺陷
 
-None of these were visible to static review; chaos testing forced them out.
+这几个静态审查都看不出来，是混沌测试逼出来的。
 
-| # | Location | Defect | Consequence | Fix |
+| # | 位置 | 缺陷 | 后果 | 修法 |
 |---|---|---|---|---|
-| 1 | `art.c`, seven `key[depth]` sites | the vendored libart lost the 0-terminator convention in the recursion→iteration refactor; when a new key is a true prefix of an existing leaf, `depth==key_len` reads out of bounds and the child index depends on allocator residue | tree corruption: traversal sees nodes that search can't reach, cache misses everything | terminator guards on every `key[depth]` read (search, insert split, recursive insert, delete, iterate) |
-| 2 | `fc.cpp` promote, exists branch | the old entry's inline capacity was allocated for the original `data_len`; reusing it for larger data makes `__memcpy(exist->inline_data, data, data_len)` overflow | out-of-bounds write into adjacent entries; GDB caught it at fc.cpp:1049 | check `SLUB::TryGetSize(exist)` before reuse, and detach the old entry into the new-entry path when it's too small |
-| 3 | promote -4 path, put, pick_and_unlink | post-insert validation failure freed an entry that was still in the ART; the pending branch then re-unlinked and freed the already-detached entry | dangling ART value plus a double free corrupting the LRU — this is the root cause of the #GP observed under QEMU | idempotent `art_delete` plus insert retry; `art_delete == NULL` skips; `fc_lru_remove` made idempotent |
+| 1 | `art.c`，七处 `key[depth]` | 随树内置的 libart 在从递归改迭代时丢了 0 终止约定；新键是已有叶子的真前缀时，`depth==key_len` 越界读，子索引取决于分配器残留 | 树损坏：遍历能看见搜索够不着的节点，缓存什么都 miss | 每处 `key[depth]` 读都加终止守卫（查找、插入分裂、递归插入、删除、遍历） |
+| 2 | `fc.cpp` promote 的 exists 分支 | 旧条目的内联容量是按当初的 `data_len` 分配的；拿来放更大的数据时 `__memcpy(exist->inline_data, data, data_len)` 溢出 | 写穿到相邻条目；GDB 在 fc.cpp:1049 抓到 | 复用前先查 `SLUB::TryGetSize(exist)`，太小就把旧条目挪去走新条目路径 |
+| 3 | promote 的 -4 路径、put、pick_and_unlink | 插入后校验失败时释放了一个还在 ART 里的条目；挂起分支又对已经摘掉的条目再摘再放 | ART 里留悬空值加二次释放把 LRU 写坏——QEMU 下观察到的 #GP 就是这个根因 | `art_delete` 幂等化并加重试插入；`art_delete == NULL` 跳过；`fc_lru_remove` 幂等化 |
 
-### 2.2 Results after the fixes (2026-09-27, g++14, -O2)
+### 2.2 修完后的结果（2026-09-27，g++14，-O2）
 
-| Item | Result |
+| 项 | 结果 |
 |---|---|
-| Chaos, 2,000,000 ops (500 keys, Zipf α=1.1, 70% clean / 30% dirty writes) | failures=0, tree_broken=0. Before the fix, tree corruption hit at op 565 and OOB at op 935, every run |
-| Hit rate, relaxed limits 1MB/2MB | get-class ops ≈87% (local 29%, cross-core migration 519k times). 15.3% under the 64KB soft limit was a configuration artifact: migrations rejected by `smoothed_cache_bytes > soft_limit → continue`, not a defect |
-| evictions=0 | `file_cache_should_evict` protects entries with frequency ≥ mean; under Zipf and uniform loads nearly everything qualifies, so the eviction decision never fires. Confirmed by reading the source |
-| Mixed load, real weights, 3-second batches | 0.607M ops/s, get hit rate 81.7%, get latency P50=583ns P95=2.62µs P99=3.62µs max=2.67ms |
-| Multithreaded (fc-mt, 4 threads × 4 instances × 300k ops, 30% dirty-write cross-instance broadcast with full-time inspection) | failures=0; TSAN's theoretical races are covered in audit §0 |
-| Double-free tracking and destroy | 0 true double frees, no crash |
-| Three minimal regressions (`tests/fc/regression.cpp`) | `test_art_true_prefix_key`, `test_promote_inline_capacity_reuse`, `test_insert_fail_no_dangling` all PASS |
-| Per-path throughput | get-hit 0.31M / get-miss 7.37M / promote 0.16M / invalidate 11.96M / idle_handler 1.59M ops/s (op definitions in `tests/README.md`) |
+| 混沌 200 万次操作（500 键，Zipf α=1.1，70% 干净写 / 30% 脏写） | failures=0，tree_broken=0。修之前每次跑到第 565 次操作就树损坏、第 935 次越界 |
+| 命中率，放宽上限 1MB/2MB | get 类操作约 87%（本地 29%，跨核迁移 51.9 万次）。在 64KB 软上限下 15.3% 是配置造成的：迁移被 `smoothed_cache_bytes > soft_limit → continue` 拒了，不是缺陷 |
+| evictions=0 | `file_cache_should_evict` 保护频率 ≥ 均值的条目；Zipf 和均匀负载下几乎人人达标，淘汰判定从不触发。读源码确认过 |
+| 混合负载，真实权重，3 秒一批 | 0.607M ops/s，get 命中率 81.7%，get 延迟 P50=583ns、P95=2.62µs、P99=3.62µs、max=2.67ms |
+| 多线程（fc-mt，4 线程 × 4 实例 × 30 万次操作，30% 脏写做跨实例广播，全程检查） | failures=0；TSAN 的理论竞态见审计 §0 |
+| 二次释放追踪与销毁 | 0 次真二次释放，无崩溃 |
+| 三条最小回归（`tests/fc/regression.cpp`） | `test_art_true_prefix_key`、`test_promote_inline_capacity_reuse`、`test_insert_fail_no_dangling` 全 PASS |
+| 逐路径吞吐 | get-hit 0.31M / get-miss 7.37M / promote 0.16M / invalidate 11.96M / idle_handler 1.59M ops/s（口径在 `tests/README.md`） |
 
-All of the above is single-threaded host work. "All pass" means "the suites in this table pass". SMP
-concurrency — multithreaded per-CPU caches against the global LRU — and real load under QEMU are still
-open (audit §2 F5).
+上面全部是宿主单线程的活。「全过」意思是「这张表里的套件过了」。SMP 并发——多线程 per-CPU 缓存对全局 LRU——以及 QEMU 下的真实负载还开着（审计 §2 F5）。
 
-## 3. Scheduler: ledger-model simulation
+## 3. 调度器：台账模型仿真
 
-`sched.cpp` is tightly coupled to LAPIC, PIT and thread context, so it can't be compiled on the host.
-The model replicates sched.cpp's ledger formulas and constants line by line, each commented against
-source line numbers: `RIPRATE_*` sched.cpp:39-69, `get_dynamic_quantum` :205-225, RIP
-sampling/clamping :410-467, aging :311-335, `calibrate_and_set_deadline` :588-605,
-`thread_rb_cmp`/`Pick` :574-582 / :881-919, wakeup preemption :1220-1238, vruntime/avg accounting
-:1010-1031. The run queue is a linear-scan substitute for the kernel's deadline-sorted red-black tree
-with subtree augmentation: O(n) instead of O(log n), same selection result. A full Linux EEVDF
-reference model runs alongside for comparison.
+`sched.cpp` 和 LAPIC、PIT、线程上下文绑得太紧，没法在宿主上编。模型逐行复刻 sched.cpp 的台账公式和常量，每条都对着源码行号加了注释：`RIPRATE_*` sched.cpp:39-69、`get_dynamic_quantum` :205-225、RIP 采样/钳位 :410-467、老化 :311-335、`calibrate_and_set_deadline` :588-605、`thread_rb_cmp`/`Pick` :574-582 / :881-919、唤醒抢占 :1220-1238、vruntime/avg 记账 :1010-1031。运行队列用线性扫描替代内核按截止期排序、带子树增广的红黑树：O(n) 换 O(log n)，选择结果一样。旁边还跑一个完整的 Linux EEVDF 参考模型做对比。
 
-Reading the source line by line changed the description: selection is already an EEVDF skeleton, not
-CFS-style leftmost vruntime. Concretely — the queue sorts by deadline (`thread_rb_cmp` :574-582); the
-eligible set is vruntime ≤ avg, and the `min_vruntime_subtree` augmentation makes "subtree holds an
-eligible node" an O(1) test (:897-919 descent); selection takes the minimum deadline among eligible
-entries, falling back to leftmost when nothing is eligible (:889-894); wakeup preemption (:1220-1230)
-interrupts when the waker is eligible with a smaller deadline, unless the current remaining slice is
-under ¼ base_quantum; calibrate clamps lag to vruntime ∈ [avg−slice, avg+2·slice] (:591-602); the
-quantum is weight-scaled (`base_quantum×weight/1024`, :212-213) with a per-thread `custom_quantum`
-override already in place (:209-211).
+逐行读源码之后描述变了：选择已经是 EEVDF 的骨架，不是 CFS 那种最左 vruntime。具体讲——队列按截止期排序（`thread_rb_cmp` :574-582）；有资格集是 vruntime ≤ avg，`min_vruntime_subtree` 增广让「子树里有合格节点」变成 O(1) 判断（:897-919 的下降）；选择取合格条目里截止期最小的，没有合格的退回最左（:889-894）；唤醒抢占（:1220-1230）在唤醒者合格且截止期更小时打断，除非当前剩余时间片不到 ¼ base_quantum；calibrate 把 lag 钳到 vruntime ∈ [avg−slice, avg+2·slice]（:591-602）；时间片按权重缩放（`base_quantum×weight/1024`，:212-213），并且已经有每线程 `custom_quantum` 覆盖（:209-211）。
 
-The two substantive gaps against Linux EEVDF closed in the kernel on 2026-09-27: vlag accounting
-(dequeue on sleep saves weighted lag `(avg−vruntime)·weight`, wakeup places at
-`vruntime = avg − vlag/weight` then clamps symmetrically, isomorphic to Linux
-`update_entity_lag`/`place_entity`, see `timer.cpp` Sleep and `calibrate_and_set_deadline`), and
-deadline protection (not extended until vruntime passes the old deadline, i.e. an unexhausted slice
-avoids immediate preemption, the same rule as Linux `update_deadline`). This kernel's slice is already weight-scaled, so one full slice always
-consumes `base_quantum` of vruntime and `deadline = vruntime + slice` is isomorphic to Linux's
-`ve + slice/w`. The old comment claiming the offset wasn't weight-scaled (:589-591) is corrected
-along with the implementation.
+和 Linux EEVDF 的两处实质差距已于 2026-09-27 在内核里补上：vlag 记账（睡眠出队保存加权 lag `(avg−vruntime)·weight`，唤醒按 `vruntime = avg − vlag/weight` 放置再做对称钳位，同构于 Linux 的 `update_entity_lag`/`place_entity`，见 `timer.cpp` 的 Sleep 和 `calibrate_and_set_deadline`）；截止期保护（vruntime 没过旧截止期之前不延长，也就是没跑完的时间片免得被立刻抢占，和 Linux `update_deadline` 同规则）。本内核的时间片本来就按权重缩放，所以一个完整时间片总是消耗 `base_quantum` 的 vruntime，`deadline = vruntime + slice` 同构于 Linux 的 `ve + slice/w`。源码里那条说偏移没做权重缩放的老注释（:589-591）跟着实现一起改了。
 
-What remains different: lag clamp thresholds are constants (±slice, ±2·slice) where Linux uses
-latency-scale thresholds, and there is no task_group hierarchy, which doesn't affect single-queue
-conclusions. How far the model deviates from real `sched.cpp` is not quantified — model throughput and
-wakeup latency are model behaviour, not statements about the kernel.
+还不同的地方：lag 钳位阈值是常量（±slice、±2·slice），Linux 用的是延迟量级的阈值；也没有 task_group 层级，这倒不影响单队列结论。模型跟真 `sched.cpp` 差多远没量化——模型吞吐和唤醒延迟是模型的行为，不是对内核的陈述。
 
-### 3.1 Fairness, weights 1:1:2:4, 200k ticks
+### 3.1 公平性，权重 1:1:2:4，20 万 tick
 
-| Thread | Weight | Measured share | Expected | vruntime |
+| 线程 | 权重 | 实测份额 | 期望 | vruntime |
 |---|---|---|---|---|
 | 0 | 1 | 0.125 | 0.125 | 93,513,728 |
 | 1 | 1 | 0.125 | 0.125 | 93,512,704 |
 | 2 | 2 | 0.250 | 0.250 | 93,513,728 |
 | 3 | 4 | 0.500 | 0.500 | 93,513,984 |
 
-vruntime deviates by at most 0.0056% in the source replica (slightly looser with deadline protection)
-and 0.0000% in the full EEVDF reference. This is share consistency under a ledger model with a single
-queue and no sleep/wakeup, not a verification of the real scheduler.
+源码复刻里 vruntime 最多偏 0.0056%（加截止期保护后略松），完整 EEVDF 参考里是 0.0000%。这是单队列、无睡眠唤醒的台账模型下的份额一致性，不是对真调度器的验证。
 
-### 3.2 RIP rate feedback, four busy-wait threads plus one interactive
+### 3.2 RIP 速率反馈，四个忙等线程加一个交互线程
 
-| Mode | Busy-wait avg quantum | Interactive avg quantum |
+| 模式 | 忙等平均时间片 | 交互平均时间片 |
 |---|---|---|
-| Feedback off | 3.00 tick | 6.00 tick |
-| Feedback on | 1.06 tick (near the 0.25x floor) | 19.45 tick (stretched to about 4x) |
+| 反馈关 | 3.00 tick | 6.00 tick |
+| 反馈开 | 1.06 tick（贴近 0.25x 地板） | 19.45 tick（拉到约 4 倍） |
 
-Slice shaping is visible. RIP only changes slice length and never shares, consistent with
-`scheduler.md`. Long quanta do make interactive threads' vruntime spike short-term and cut their pick
-frequency; the kernel's calibration clamping and clock advance are the fallback. That tension is
-recorded here rather than smoothed over — with the caveat that this is model behaviour.
+时间片塑形看得见。RIP 只改时间片长度、从不改份额，和 `scheduler.md` 一致。长时间片确实会让交互线程的 vruntime 短期蹿高、被选频率下降；内核那边的校准钳位和时钟推进是兜底。这个张力照实记在这儿，不抹平——前提是这是模型行为。
 
-### 3.3 Random spawn/exit chaos
+### 3.3 随机生成/退出混沌
 
-200,000 mixes of spawn (weights 1-16, three behaviour types), exit and tick: 0 failures, the
-bounded-vruntime invariant holds.
+20 万次混合（生成权重 1-16、三种行为类型）、退出和 tick：0 失败，有界 vruntime 不变量成立。
 
-### 3.4 Sleep and wakeup, exponential sleep mean 20 ticks, real wakeup preemption included
+### 3.4 睡眠与唤醒，指数分布睡眠均值 20 tick，含真实唤醒抢占
 
-| Mode | Wakeup→run max latency |
+| 模式 | 唤醒→运行最大延迟 |
 |---|---|
-| Source replica (vlag placement, wakeup preemption, remaining slice ≥ ¼ protection, deadline protection, eligible budget truncation) | 75 ticks (144 before the improvements) |
-| Linux EEVDF reference, eligible includes +slice slack | 7 ticks |
+| 源码复刻（vlag 放置、唤醒抢占、剩余时间片 ≥ ¼ 保护、截止期保护、资格预算截断） | 75 tick（改进前 144） |
+| Linux EEVDF 参考，资格集含 +slice 余量 | 7 tick |
 
-The 144-tick figure came from RIP-stretched quanta: threads overshot, fell asleep with negative lag,
-and wakeup waited for avg to catch up. Eligible budget truncation — a thread runs only until vruntime
-catches avg, then the slice ends — cut it to 75, a 48% improvement. Model experiments showed the
-remaining 75 ticks are structural: deadline ties broken by id, plus the rotation rhythm after truncation.
-Neither candidate adjustment (latency-scaled lag clamp, preemption suppressed to ⅛) changed anything, so
-neither was ported.
+144 tick 是 RIP 拉长的时间片造成的：线程跑过头，睡着时带着负 lag，醒来要等 avg 追上来。资格预算截断——线程只跑到 vruntime 追上 avg 就结束时间片——把它压到 75，改善 48%。模型实验表明剩下的 75 tick 是结构性的：截止期并列时按 id 破平，加上截断后的轮转节奏。两个候选调整（延迟量级的 lag 钳位、抢占压到 ⅛）都没改变什么，所以都没往内核里搬。
 
-### 3.5 Fairness after these changes
+### 3.5 这些改动之后的公平性
 
-Budget truncation also drove the fairness deviation from 0.0056% to 0.0000% (threads park exactly at
-avg) and cut RIP-long-quantum pick starvation from 70 to 5. Alongside: RIP cap 4× → 2.5×, wakeup
-lag-clamp band widened to 4×slice, vlag division rounded so short sleeps keep their credit.
+预算截断还把公平性偏差从 0.0056% 压到 0.0000%（线程恰好停在 avg 上），并把 RIP 长时间片造成的选不中从 70 次降到 5 次。同时：RIP 上限 4× → 2.5×，唤醒 lag 钳位带放宽到 4×slice，vlag 除法改成四舍五入，短睡眠保留它的额度。
 
-### 3.6 Model cost
+### 3.6 模型开销
 
-The scheduler core loop with 16 threads runs at about 3.6M ticks/s. That includes per-unit-step wakeup
-checks and budget truncation; it measures the model implementation, not real kernel throughput.
+16 线程的调度器核心循环约 3.6M tick/s。这包含逐单元步的唤醒检查和预算截断；量的是模型实现，不是真内核吞吐。
 
-## 4. What this methodology covers
+## 4. 这套方法论覆盖了什么
 
-- SLUB/SLAB and the file cache are real kernel sources with hardware dependencies shimmed, but the
-  environment differs: no interrupt preemption, single-threaded chaos (so spinlocks never contend),
-  pages from libc. That proves algorithmic correctness, memory safety and single-core overhead. It
-  does not verify SMP concurrency.
-- The scheduler is a replica of `sched.cpp`'s ledger formulas and constants, checked line by line
-  against the source (§3 lists the line numbers), with a linear-scan run queue. `sched.cpp` itself
-  is never compiled here.
-- QEMU: `qemu-system-x86_64` on a Windows host, TCG without KVM, `-m 2G`, full device set
-  (disk.img, network, sound) plus `-debugcon` capturing the E9 port, because kernel panics go out over
-  E9 and a serial grep would miss them. CPU count sweep at smp 1/2/4, 45s each, no anomalies; smp 4
-  for 30 minutes, no anomalies. That sweep did catch a real regression: the tagged free-chain change
-  caused `slub_stack_pop` #GP, found with addr2line, reverted, re-verified green. This is smoke and
-  long-run stability, not a proof of SMP correctness.
-- Every test lives under `tests/`, reproduced with `cd tests && bash ci.sh`.
+- SLUB/SLAB 和文件缓存是真实内核源码、只垫硬件依赖，但环境不同：没有中断抢占、混沌单线程（自旋锁从不争用）、页来自 libc。这证明了算法正确性、内存安全和单核开销，不验证 SMP 并发。
+- 调度器是 `sched.cpp` 台账公式和常量的复刻，逐行对过源码（§3 列了行号），运行队列是线性扫描。`sched.cpp` 本身不参与编译。
+- QEMU：Windows 宿主上的 `qemu-system-x86_64`，TCG 无 KVM，`-m 2G`，全设备集（disk.img、网络、声卡）外加 `-debugcon` 抓 E9 端口，因为内核 panic 走 E9，串口 grep 会漏。CPU 数扫了 smp 1/2/4，各 45s，无异样；smp 4 跑 30 分钟，无异样。这轮扫还真抓到一次回退：带 tag 的空闲链改动引发 `slub_stack_pop` #GP，addr2line 定位，回退，重验全绿。这是冒烟和长跑稳定性，不是 SMP 正确性证明。
+- 所有测试都在 `tests/` 下，`cd tests && bash ci.sh` 复现。

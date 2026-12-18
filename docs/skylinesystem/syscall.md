@@ -1,142 +1,102 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# System call ABI (not POSIX)
+# 系统调用 ABI（不是 POSIX）
 
-Source: `kernel/include/arch/x86_64/schedule/syscalln.h`,
-`kernel/src/arch/x86_64/schedule/syscall.cpp`, `syscall/*.cpp`.
+源码：`kernel/include/arch/x86_64/schedule/syscalln.h`、`kernel/src/arch/x86_64/schedule/syscall.cpp`、`syscall/*.cpp`。
 
-SkylineSystem doesn't try to be Linux/POSIX ABI compatible. The table below lists the base calls
-numbered 0-16 in numeric order, plus the later additions through slot 31. The kmod fixed-contract table
-is now 0..31 (32 entries, no reserved holes); slot 32 is a Tier0 debug entry inside the reserved
-32..63 range, and 33..63 remain undefined. Register conventions are pinned by
-`lib/base/arch/x86_64/syscall.c` and the per-call implementations under `syscall/`; this document only
-fixes the numbers and semantics.
+SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-16 的基础调用，再加上后来补到 31 槽的新增。kmod 的固定契约表现在是 0..31（32 项，没有保留空洞）；槽 32 是保留区 32..63 里的一个 Tier0 调试入口，33..63 仍未定义。寄存器约定以 `lib/base/arch/x86_64/syscall.c` 和各调用在 `syscall/` 下的实现为准，这篇文档只钉编号和语义。
 
-Additions in 2026-11: fixed slot 22 = `mkdir` (`ext4_dir_mk`, used by Setup to create
-`/mp/system`), fixed slot 23 = `readdir` (`ext4_dir_open` / `ext4_dir_entry_next`, used by Explorer
-to enumerate real ext4 directories), fixed slot 31 = `child_event` (the desktop drains child exit
-events, replacing the 500ms `sys_kill(pid,0)` polling), and the reserved debug slot 32 = `sched_ctl`
-(§1).
+2026-11 新增：固定槽 22 = `mkdir`（`ext4_dir_mk`，Setup 用来建 `/mp/system`），固定槽 23 = `readdir`（`ext4_dir_open` / `ext4_dir_entry_next`，Explorer 用来枚举真正的 ext4 目录），固定槽 31 = `child_event`（桌面排空子进程退出事件，取代 500ms 一次的 `sys_kill(pid,0)` 轮询），以及保留调试槽 32 = `sched_ctl`（见 §1）。
 
-## 1. Calling convention
+## 1. 调用约定
 
-- Entry goes through MSR `LSTAR`, installed by `syscall_init()`.
-- Call number in `rax`; arguments follow System V register order.
-- Return value in `rax`; negative means an error code.
-- Kernel-side handling finishes with interrupts disabled or under a spinlock. On return `swapgs`
-  switches back to the user GS.
+- 入口走 MSR `LSTAR`，由 `syscall_init()` 安装。
+- 调用号在 `rax`；参数按 System V 的寄存器顺序。
+- 返回值在 `rax`；负数是错误码。
+- 内核侧处理要么关中断收尾，要么在自旋锁下收尾。返回时 `swapgs` 切回用户 GS。
 
-### Debug: scheduler progress-feedback control (32, 2026-11)
+### 调试：调度器进度反馈控制（32，2026-11）
 
-| # | Name | Semantics |
+| # | 名称 | 语义 |
 |---|---|---|
-| 32 | `SCHED_CTL` | `(op, arg)`: op 0 = GET resolved mode (`0` off, `1` RIP, `2` PMU); op 1 = SET with `arg` 0..3 (`3` = AUTO), returns the new resolved mode; op 2 = GET raw stored mode (may be `3` AUTO); op 3 = GET PMU info bitmap (bit0 available, bits 8..15 version, bits 16..23 fixed counters, bit24 instructions-retired, bit25 advertised/passed CPUID gate, bit26 advertised-but-self-test-failed, bit27 MSR access faulted); op 4 = wakeup-preempt requests; op 5 = `CheckPreempt` self-IPI fires; op 6 = same-CPU requests; op 7 = cross-CPU preempt IPIs; op 8 = `Switch` entries that consumed a pending `need_resched`; op 9 = PIT `Tick` entries that consumed it and yielded; op 10/11/12 = same-CPU wake-to-consume latency count / TSC-cycle sum / TSC-cycle max; op 13/14/15 = cross-CPU IPI-to-next-Switch latency count / TSC-cycle sum / TSC-cycle max; op 16 = diagnostic SCHED_VEC injection to CPU `arg` (trusted only); op 17 = HPET-calibrated TSC cycles per ms; op 18 = reset IPI latency counters (trusted only); op 19/20/21 = per-CPU gap between consecutive scheduler `Switch` entries: count / microsecond sum / microsecond max; op 22 = reset the tick-gap counters (trusted only); op 23 = number of syscalls that took >5 ms; op 24 = diagnostic safe-MSR self-test (invalid MSR; bit0 = read #GP caught, bit1 = write #GP caught; trusted only); op 25 = number of currently-held kmod platform locks (normally 0; STALL dumps print the per-lock caller trace); op 26 = run a PMU self-test and return the retired-instruction delta (0 = unavailable/not counting; trusted only); op 27 = per-CPU PMU lazy-init bitmap; op 28/29/30 = per-CPU context switches / (thread_steals<<32 | steal_attempts) / (push_success<<32 | try_pushes), with `arg` = CPU id; op 31 = per-CPU runqueue state (thread_count<<32 | bit0 has_runnable | bit1 has_surplus); other ops return `-EINVAL`. |
+| 32 | `SCHED_CTL` | `(op, arg)`：op 0 = 取解析后的模式（`0` 关、`1` RIP、`2` PMU）；op 1 = 设置，`arg` 取 0..3（`3` = AUTO），返回解析后的新模式；op 2 = 取原始存储模式（可能是 `3` AUTO）；op 3 = 取 PMU 信息位图（bit0 可用，bits 8..15 版本，bits 16..23 固定计数器数，bit24 退休指令计数器，bit25 CPUID 宣称/通过门限，bit26 宣称但自检失败，bit27 MSR 访问出错）；op 4 = 唤醒抢占请求数；op 5 = `CheckPreempt` 自发 IPI 次数；op 6 = 同 CPU 请求数；op 7 = 跨 CPU 抢占 IPI 次数；op 8 = `Switch` 入口消费掉挂起 `need_resched` 的次数；op 9 = PIT `Tick` 入口消费并让出 CPU 的次数；op 10/11/12 = 同 CPU 唤醒到消费的延迟计数 / TSC 周期和 / TSC 周期最大值；op 13/14/15 = 跨 CPU IPI 到下一次 `Switch` 的延迟计数 / TSC 周期和 / TSC 周期最大值；op 16 = 向 CPU `arg` 注入一条诊断 SCHED_VEC（仅可信）；op 17 = HPET 校准的 TSC 每毫秒周期数；op 18 = 清零 IPI 延迟计数（仅可信）；op 19/20/21 = 每 CPU 相邻两次调度器 `Switch` 入口的间隔：次数 / 微秒和 / 微秒最大值；op 22 = 清零 tick 间隔计数（仅可信）；op 23 = 耗时超过 5 ms 的系统调用次数；op 24 = 诊断用安全 MSR 自检（喂非法 MSR；bit0 = 读 #GP 被捕获，bit1 = 写 #GP 被捕获；仅可信）；op 25 = 当前持有的 kmod 平台锁数（正常为 0；STALL 转储会打出每把锁的调用者栈）；op 26 = 跑一次 PMU 自检并返回退休指令增量（0 = 不可用/没在计数；仅可信）；op 27 = 每 CPU 的 PMU 延迟初始化位图；op 28/29/30 = 每 CPU 上下文切换次数 / `(thread_steals<<32 \| steal_attempts)` / `(push_success<<32 \| try_pushes)`，`arg` = CPU 号；op 31 = 每 CPU 运行队列状态 `(thread_count<<32 \| bit0 has_runnable \| bit1 has_surplus)`；其余 op 返回 `-EINVAL`。 |
 
-Slot 32 lives in the reserved 32..63 range, not in the 0..31 fixed contract table, so the contract
-count stays 32. It is implemented by Tier0 (`syscall_registry.cpp` -> `SchedCtlGet/Set/Raw/PmuInfo`)
-and used by the boot-time `hw` probe: stock QEMU logs `[hw] sched_ctl: before=0 set_auto=0 after=0
-raw=3 pmu=0x0`, where AUTO resolves to off because the PMU is unavailable. The patched TCG model in
-`tests/pmu/` instead validated `before=2 set_auto=2 after=2 raw=3 pmu=0x3010201`. The same probe also applies an
-optional `/mp/sched.mode` file (first line 0..3) before exiting and logs
-`[hw] sched.mode=N -> resolved=M raw=K`, so a mode A/B only needs a different file on the disk
-image. On stock QEMU, `sched.mode=2` logs `resolved=1 raw=2`: the request is stored but the effective
-signal falls back to RIP because no PMU exists. The desktop's `[perf]` line also appends
-`preempt=<req>/<fires>/<self>/<ipi>/<consumed>/<tick>` (ops 4..9), `wake=<avg_us>/<max_us>`
-(ops 10..12), `ipi=<avg_us>/<max_us>` (ops 13..15), `cursor=<avg_us>/<max_us>` and
-`csleep=<avg_us>/<max_us>` (user-space cursor latency: total, and the sleep-return part),
-`slow=<n20>/<n50>` (cursor events over 20/50 ms), `tgap=<avg_us>/<max_us>` (ops 19..21) and
-`sslow=<count>` (op 23), so a live boot shows whether requests are cross-CPU (IPI) or same-CPU
-(need_resched), whether `CheckPreempt` converted one into a self-IPI, how many pending flags were
-consumed by a `Switch` entry or by the PIT tick's `Yield`, and how long both wake-to-consume paths
-take. The `hw` probe also exercises the cross-CPU path deliberately:
-`[hw] ipi_lat: sent=3 n=3 avg_us=113 max_us=212` on QEMU, via ops 16/18/13..15/17.
+槽 32 在保留区 32..63 里，不在 0..31 的固定契约表里，所以契约数还是 32。它由 Tier0 实现（`syscall_registry.cpp` → `SchedCtlGet/Set/Raw/PmuInfo`），启动期的 `hw` 探针在用：原版 QEMU 打 `[hw] sched_ctl: before=0 set_auto=0 after=0 raw=3 pmu=0x0`，其中 AUTO 因 PMU 不可用解析为关；`tests/pmu/` 里打过补丁的 TCG 模型则是 `before=2 set_auto=2 after=2 raw=3 pmu=0x3010201`。同一个探针退出前还会套用一个可选的 `/mp/sched.mode` 文件（第一行 0..3），并打 `[hw] sched.mode=N -> resolved=M raw=K`，所以做模式 A/B 只要在磁盘镜像里换一个文件。原版 QEMU 上 `sched.mode=2` 打 `resolved=1 raw=2`：请求存下来了，但没有 PMU，生效信号回落到 RIP。
 
-## 2. The table
+桌面的 `[perf]` 行还会追加 `preempt=<req>/<fires>/<self>/<ipi>/<consumed>/<tick>`（op 4..9）、`wake=<avg_us>/<max_us>`（op 10..12）、`ipi=<avg_us>/<max_us>`（op 13..15）、`cursor=<avg_us>/<max_us>` 和 `csleep=<avg_us>/<max_us>`（用户态光标延迟：总耗时，以及睡眠返回那一段）、`slow=<n20>/<n50>`（超过 20/50 ms 的光标事件数）、`tgap=<avg_us>/<max_us>`（op 19..21）、`sslow=<count>`（op 23）。一次实机启动就能看出请求是跨 CPU（IPI）还是同 CPU（need_resched）、`CheckPreempt` 有没有把它转成自发 IPI、挂起标志有多少是在 `Switch` 入口还是 PIT tick 的 `Yield` 里被消费的，以及两条唤醒→消费路径各自多长。`hw` 探针也会故意走跨 CPU 路径：QEMU 上 `[hw] ipi_lat: sent=3 n=3 avg_us=113 max_us=212`（经 op 16/18/13..15/17）。
 
-### File I/O (0-5)
+## 2. 调用表
 
-| # | Name | Semantics |
+### 文件 I/O（0-5）
+
+| # | 名称 | 语义 |
 |---|---|---|
-| 0 | `FOPEN` | open a path, return a file descriptor |
-| 1 | `FWRITE` | write by fd |
-| 2 | `FREAD` | read by fd |
-| 3 | `FCLOSE` | close the fd |
-| 4 | `FLSEEK` | move the file offset |
-| 5 | `FSIZE` | query file size |
+| 0 | `FOPEN` | 打开路径，返回文件描述符 |
+| 1 | `FWRITE` | 按 fd 写 |
+| 2 | `FREAD` | 按 fd 读 |
+| 3 | `FCLOSE` | 关闭 fd |
+| 4 | `FLSEEK` | 移动文件偏移 |
+| 5 | `FSIZE` | 查询文件大小 |
 
-Behind it sits the VFS layer: hashmap mount-point resolution plus a sharded red-black tree fd
-allocator. See [filesystems.md](filesystems.md).
+底下是 VFS 层：哈希表挂载点解析加分片红黑树 fd 分配器。见 [filesystems.md](filesystems.md)。
 
-### Process and threads (6-13)
+### 进程与线程（6-13）
 
-| # | Name | Semantics |
+| # | 名称 | 语义 |
 |---|---|---|
-| 6 | `THREAD_LAUNCH` | start a thread inside the current process |
-| 7 | `GETTID` | current thread id |
-| 8 | `GETPID` | current process id |
-| 9 | `EXIT` | thread or process exit |
-| 10 | `PMMAP` | map physical or device memory into the user address space |
-| 11 | `YIELD` | yield the CPU voluntarily (3EVDF rarely needs it, kept anyway) |
-| 12 | `LOAD` | load an ELF image |
-| 13 | `LAUNCH` | create a process and start an ELF; this is how `/mp/desktop.elf` gets started |
+| 6 | `THREAD_LAUNCH` | 在当前进程里起一个线程 |
+| 7 | `GETTID` | 当前线程 id |
+| 8 | `GETPID` | 当前进程 id |
+| 9 | `EXIT` | 线程或进程退出 |
+| 10 | `PMMAP` | 把物理或设备内存映射进用户地址空间 |
+| 11 | `YIELD` | 主动让出 CPU（3EVDF 很少需要，留着） |
+| 12 | `LOAD` | 装载 ELF 镜像 |
+| 13 | `LAUNCH` | 建进程并启动 ELF；`/mp/desktop.elf` 就是这么起来的 |
 
-Process and thread descriptors hang off `pid2proc_tree`, an ART radix tree, protected by
-`PID2PROC_TREE_LOCK`. `NOT_RUNQ_P` is the set of threads not currently on a run queue.
+进程和线程描述符挂在 `pid2proc_tree` 上，一棵 ART 基数树，由 `PID2PROC_TREE_LOCK` 保护。`NOT_RUNQ_P` 是当前不在运行队列上的线程集合。
 
-### Memory (14-15)
+### 内存（14-15）
 
-| # | Name | Semantics |
+| # | 名称 | 语义 |
 |---|---|---|
-| 14 | `MMAP` | user mmap: anonymous, file mapping or shared frames |
-| 15 | `MUNMAP` | unmap |
+| 14 | `MMAP` | 用户 mmap：匿名、文件映射或共享帧 |
+| 15 | `MUNMAP` | 解除映射 |
 
-Underneath: the VMA layer (`vma.cpp`), huge pages and CoW. See [memory.md](memory.md).
+底下是 VMA 层（`vma.cpp`）、大页和 CoW。见 [memory.md](memory.md)。
 
-### System info (16)
+### 系统信息（16）
 
-| # | Name | Semantics |
+| # | 名称 | 语义 |
 |---|---|---|
-| 16 | `SYSINFO` | online CPU count, memory layout, feature bits; the compositor reads it to decide how many workers to start |
+| 16 | `SYSINFO` | 在线 CPU 数、内存布局、特性位；合成器读它来决定起几个 worker |
 
-### Directory enumeration (23, 2026-11)
+### 目录枚举（23，2026-11）
 
-| # | Name | Semantics |
+| # | 名称 | 语义 |
 |---|---|---|
-| 23 | `READDIR` | `(const char* path, char* buf, uint64_t cap, uint64_t flags)` → bytes written, or a negative errno |
+| 23 | `READDIR` | `(const char* path, char* buf, uint64_t cap, uint64_t flags)` → 写入字节数，或负 errno |
 
-`sys_readdir` lives in `kernel/modules/x86_64/syscall/fops.cpp` and is registered by the
-builtin component `kernel.syscall.file` on fixed slot 23, the slot that used to be a reserved hole.
-It resolves the mount with `GetMount()`, accepts ext4 only (anything else returns `-ENOSYS`), and
-iterates with `ext4_dir_open()` / `ext4_dir_entry_next()` / `ext4_dir_close()` from the in-tree
-lwext4 layer. No extra mount lock is taken.
+`sys_readdir` 在 `kernel/modules/x86_64/syscall/fops.cpp`，由内建组件 `kernel.syscall.file` 注册到固定槽 23——以前这里是个保留空洞。它用 `GetMount()` 解析挂载点，只接受 ext4（其他文件系统返回 `-ENOSYS`），然后用树里 lwext4 层的 `ext4_dir_open()` / `ext4_dir_entry_next()` / `ext4_dir_close()` 枚举。不加额外的挂载锁。
 
-The output is line-oriented text rather than a binary struct, so kernel and userspace never have to
-agree on layout or alignment:
+输出是按行文本而不是二进制结构体，内核和用户态不用就布局和对齐达成一致：
 
 ```
-d|<name>\n     directory
-f|<name>\n     regular file
-?|<name>\n     other inode type
-\0             terminator (not counted in the return value)
+d|<name>\n     目录
+f|<name>\n     普通文件
+?|<name>\n     其他 inode 类型
+\0             结尾符（不计入返回值）
 ```
 
-- `.`, `..` and `inode == 0` holes are filtered in the kernel.
-- Names are raw ext4 directory-entry bytes (≤ 255) and never path-qualified.
-- `cap` is clamped to 64 KiB. On overflow the kernel stops at the last complete line, never mid-name.
-- Errors: `-EINVAL` (cap=0 or too large), `-EFAULT` (bad user pointer), `-ENOENT` (no mount point),
-  `-ENOMEM`, `-ENOSYS` (non-ext4), `-EIO` (ext4 return code).
+- `.`、`..` 和 `inode == 0` 的空洞在内核里滤掉。
+- 名称是 ext4 目录条目的原始字节（≤ 255），不带路径前缀。
+- `cap` 钳到 64 KiB。溢出时内核停在最后一个完整行，绝不截在名字中间。
+- 错误：`-EINVAL`（cap=0 或过大）、`-EFAULT`（用户指针坏）、`-ENOENT`（没有挂载点）、`-ENOMEM`、`-ENOSYS`（非 ext4）、`-EIO`（ext4 返回码）。
 
-Userspace calls it as `syscall(SYSCALL_READDIR, path, buf, cap, 0, 0, 0)`. `programs/explorer/` is
-the first consumer: it sorts entries with directories first, asks sizes through `fopen`/`fsize`, and
-falls back to the legacy static `/mp/files.index` when the kernel returns `-ENOSYS`.
+用户态这样调：`syscall(SYSCALL_READDIR, path, buf, cap, 0, 0, 0)`。`programs/explorer/` 是第一个用户：排序时目录在前，经 `fopen`/`fsize` 问大小，内核返回 `-ENOSYS` 时回退到老的静态 `/mp/files.index`。
 
-## 3. Trade-offs
+## 3. 取舍
 
-- Deliberately thin. No signal delivery (`syscall/signal.cpp` is a stub), no full socket family, no
-  futex. That policy lives in userspace.
-- Minimal mechanism: threads, memory mapping, files, sysinfo. Window system, compositor and shell are
-  all assembled in userspace.
-- Number ranges stay stable. The 0..31 fixed contract is full; slot 32 is the Tier0 debug entry and
-  33..63 stay undefined, so new calls cannot be inserted into an existing number — rebuilt user ELFs
-  would call the wrong entry.
+- 故意薄。没有信号投递（`syscall/signal.cpp` 是桩），没有完整 socket 家族，没有 futex。那些策略在用户态。
+- 机制最小：线程、内存映射、文件、sysinfo。窗口系统、合成器、shell 全在用户态拼。
+- 编号区间保持稳定。0..31 固定契约已满；槽 32 是 Tier0 调试入口，33..63 未定义，所以新调用不能插进已有编号——重编过的用户 ELF 会调到错误的入口。

@@ -1,179 +1,119 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# PureDOOM port
+# PureDOOM 移植
 
-PureDOOM (github.com/Daivuk/PureDOOM) ships the whole engine — renderer, game logic, WAD loader —
-as a single freestanding C header. This port runs it as an ordinary windowed client next to the
-console and Notepad.
+PureDOOM（github.com/Daivuk/PureDOOM）把整个引擎——渲染器、游戏逻辑、WAD 加载器——装进一个 freestanding 的 C 头文件里。这份移植把它当成一个普通的窗口客户端跑，和控制台、Notepad 并列。
 
-## Pieces
+## 组成
 
-| Piece | Location | What it does |
+| 部件 | 位置 | 干什么 |
 |---|---|---|
-| Upstream header | `programs/PureDOOM/PureDOOM.h` | vendored single-header engine (1.3 MB), GPL-2.0 |
-| Port shim | `programs/PureDOOM/skyline/doom_main.c` | the whole port: 6 hooks, keyboard pump, 2x blit |
-| Build | `programs/PureDOOM/Makefile` | produces `programs/bin/doom.elf` (pinned `-std=gnu17`) |
-| Spawn | `programs/desktop/main.cpp` | one `wm_client_spawn()` after Notepad starts |
-| Frame ping | `programs/desktop/synthesizer/wm_client.cpp` | `wm_clients_poll_output()`, per-client OUT_SEQ |
-| Disk image | `programs/Makefile` | copies `doom.elf`, plus `doom.wad` / `doom1.wad` when supplied |
-| Host test | `programs/PureDOOM/hosttest/` | runs the shim unmodified on a desktop, no OS build |
+| 上游头文件 | `programs/PureDOOM/PureDOOM.h` | 随树内置的单头引擎（1.3 MB），GPL-2.0 |
+| 移植垫片 | `programs/PureDOOM/skyline/doom_main.c` | 整个移植就这一个文件：6 个钩子、键盘泵、2x 拷贝 |
+| 构建 | `programs/PureDOOM/Makefile` | 产出 `programs/bin/doom.elf`（钉死 `-std=gnu17`） |
+| 启动 | `programs/desktop/main.cpp` | Notepad 起来之后调一次 `wm_client_spawn()` |
+| 帧通知 | `programs/desktop/synthesizer/wm_client.cpp` | `wm_clients_poll_output()`，按客户端 OUT_SEQ |
+| 磁盘镜像 | `programs/Makefile` | 拷 `doom.elf`，有 `doom.wad` / `doom1.wad` 时一并拷 |
+| 宿主测试 | `programs/PureDOOM/hosttest/` | 在桌面系统上原样跑垫片，不进 OS 构建 |
 
-## Hooks
+## 钩子
 
-| PureDOOM hook | Backend |
+| PureDOOM 钩子 | 后端 |
 |---|---|
-| `doom_set_malloc` | libc `malloc`/`free`; the 12 MB zone is a single `sys_mmap` mode-2 mapping |
-| `doom_set_file_io` | libc `fopen/fread/fseek/ftell` plus `fsize` for eof detection. Writes are refused (there is no `fwrite`), so no junk files get created |
-| `doom_set_gettime` | RTC-anchored clock: whole seconds from `sys_time` (syscall 17), sub-second from the TSC, with the TSC rate re-measured across every real second. Self-recalibrating, no cumulative drift |
-| `doom_set_getenv` | `DOOMWADDIR` and `HOME` both return `/mp`; a NULL `HOME` makes DOOM call `I_Error` |
+| `doom_set_malloc` | libc 的 `malloc`/`free`；12 MB 的 zone 是一次 `sys_mmap` mode-2 映射 |
+| `doom_set_file_io` | libc 的 `fopen/fread/fseek/ftell` 加 `fsize` 判 eof。写一律拒绝（没有 `fwrite`），不会生成垃圾文件 |
+| `doom_set_gettime` | 以 RTC 为锚的钟：整秒来自 `sys_time`（syscall 17），亚秒来自 TSC，每过一个真实秒就重新量一次 TSC 速率。自校准，无累积漂移 |
+| `doom_set_getenv` | `DOOMWADDIR` 和 `HOME` 都返回 `/mp`；`HOME` 要是 NULL，DOOM 会调 `I_Error` |
 | `doom_set_exit` | `sys_exit` |
-| `doom_set_print` | `sys_dbgsout` to serial, diagnostics only, never drawn into the window |
+| `doom_set_print` | 经 `sys_dbgsout` 打串口，只做诊断，从不画进窗口 |
 
-Input comes from the shared keyboard ring (`dev_mmap(DEV_TYPE_KEYBOARD)`), same protocol as Notepad.
-ASCII passes through with uppercase folded to lowercase, arrows map to DOOM's `0xac..0xaf`, and
-Ctrl/Shift/Alt edges are synthesised from the per-event modifier snapshot. Defaults are rebound to
-WASD + E through `doom_set_default_int`.
+输入来自共享键盘环（`dev_mmap(DEV_TYPE_KEYBOARD)`），和 Notepad 一个协议。ASCII 透传，大写折成小写；方向键映射到 DOOM 的 `0xac..0xaf`；Ctrl/Shift/Alt 的边沿从每个事件的修饰键快照合成。默认键位通过 `doom_set_default_int` 改成 WASD + E。
 
-Output: `doom_get_framebuffer(4)` gives 320x200 RGBA. The window body is 640x440, so the WM hands the
-client a 640x400 content area and the shim does a nearest-neighbour 2x upscale into the shared ARGB
-surface. The client bumps `SKYWIN_PROTO_OUT_SEQ` after each frame, which is what keeps the compositor
-redrawing in real time.
+输出：`doom_get_framebuffer(4)` 给出 320x200 RGBA。窗口主体是 640x440，所以 WM 给客户端 640x400 的客户区，垫片最近邻 2 倍放大拷进共享 ARGB surface。每帧结束后客户端把 `SKYWIN_PROTO_OUT_SEQ` 加一，合成器才会实时重画。
 
-## Build and run
+## 构建与运行
 
-1. Get an IWAD yourself (see Licensing) and put it at `programs/PureDOOM/doom.wad` (registered,
-   ~11 MB) or `programs/PureDOOM/doom1.wad` (shareware, ~4 MB).
-2. `make cm`. `programs/Makefile` copies `doom.elf` into the image and, if an IWAD is present, copies
-   it to `/mp/`.
-3. Boot. The desktop only spawns the DOOM window when `/mp/doom.wad` or `/mp/doom1.wad` exists, so a
-   missing WAD costs nothing.
+1. 自己备一份 IWAD（见许可）放到 `programs/PureDOOM/doom.wad`（正式版，约 11 MB）或 `programs/PureDOOM/doom1.wad`（共享版，约 4 MB）。
+2. `make cm`。`programs/Makefile` 会把 `doom.elf` 拷进镜像，有 IWAD 就拷到 `/mp/`。
+3. 启动。桌面只在 `/mp/doom.wad` 或 `/mp/doom1.wad` 存在时才开 DOOM 窗口，所以缺 WAD 不花任何代价。
 
-## Two kernel bugs this port exposed
+## 这份移植揪出的两个内核 bug
 
-DOOM was the first Skyline program that probes for files and seeks around inside one, and it hit two
-latent kernel bugs. Both are fixed.
+DOOM 是第一个会去探文件、还会在文件里来回 seek 的 Skyline 程序，一头撞上两个潜伏的内核 bug。都修了。
 
-1. `sys_fopen` reported failed opens as success (`fops.cpp`). The fs layer returns positive errno
-   values (lwext4: `EOK=0`, `ENOENT=2`), but the check was `err < 0`, so opening a missing file handed
-   out a valid fd whose `ext4_file` had never been opened. The next operation hit
-   `ext4_assert(file && file->mp)` and panicked the kernel. The check is `err != 0` now, with positive
-   errno normalised to negative for the syscall ABI. (`exec.cpp` and `task.cpp` always used `!= 0`.)
-2. Every read was served from offset 0 (`fops.cpp`, `fd.h`). The read path asked for the position
-   with `lseek(fd, 0, SEEK_CUR)`, but lwext4's `ext4_fseek()` returns a status code (`EOK=0`), not the
-   new position. So the "current offset" was always 0, and the following `lseek(fd, cur_offset,
-   SEEK_SET)` rewound the file. One whole-file read from 0 still worked, which is why loading the 31 MB
-   TTF font hid the bug. The offset now lives in `fd_t::offset`, set by `sys_flseek` and advanced by
-   `sys_fread`/`sys_fwrite`.
+1. `sys_fopen` 把打开失败报成成功（`fops.cpp`）。文件系统层返回的是正 errno（lwext4：`EOK=0`、`ENOENT=2`），检查写的却是 `err < 0`，于是打开一个不存在的文件拿到一个有效 fd，背后的 `ext4_file` 根本没开。下一步操作撞上 `ext4_assert(file && file->mp)`，内核 panic。现在检查是 `err != 0`，正 errno 归一成负数给 syscall ABI。（`exec.cpp` 和 `task.cpp` 一直用的是 `!= 0`。）
+2. 读永远从偏移 0 开始（`fops.cpp`、`fd.h`）。读路径用 `lseek(fd, 0, SEEK_CUR)` 问当前位置，但 lwext4 的 `ext4_fseek()` 返回的是状态码（`EOK=0`）而不是新位置。于是「当前偏移」永远是 0，紧接着的 `lseek(fd, cur_offset, SEEK_SET)` 把文件倒回开头。从 0 开始整文件读一次还是好的，所以加载 31 MB 的 TTF 字体时这个 bug 被盖住了。偏移现在存在 `fd_t::offset` 里，由 `sys_flseek` 设置、`sys_fread`/`sys_fwrite` 推进。
 
-### The linker script clients must use
+### 客户端必须用的链接脚本
 
-Every windowed client links with `-T ./link/console_x86_64.ld`. That script reserves a writable
-`.prepad` page at 0x400000, which is the WM protocol page (`SKYWIN_PROTO_PAGE_VA`) the desktop
-shares before the client starts. Link without it and the ELF's read-only header lands at 0x400000;
-the first `OUT_SEQ` bump then dies with `write to RO` at `0x400048`. Easy to miss, because Notepad
-never writes `OUT_SEQ`.
+每个窗口客户端都带 `-T ./link/console_x86_64.ld` 链接。这个脚本在 0x400000 保留了可写的 `.prepad` 页，也就是桌面在客户端启动前共享进来的 WM 协议页（`SKYWIN_PROTO_PAGE_VA`）。不带它链接，ELF 的只读头会落在 0x400000，第一次碰 `OUT_SEQ` 就死在 `0x400048` 的 `write to RO` 上。很容易漏，因为 Notepad 从不写 `OUT_SEQ`。
 
-Diagnosis of both bugs came from the serial log (`sys_dbgsout`) plus a QEMU monitor `screendump`; see
-`programs/PureDOOM/hosttest/` and `res/scripts/`.
+这两个 bug 的定位靠串口日志（`sys_dbgsout`）加 QEMU monitor 的 `screendump`；见 `programs/PureDOOM/hosttest/` 和 `res/scripts/`。
 
-## Loading big assets on demand
+## 大资源按需加载
 
-| Asset | Before | Now |
+| 资源 | 以前 | 现在 |
 |---|---|---|
-| IWAD (`/mp/doom.wad`) | mirrored into RAM (11.2 MB) to work around the broken VFS seek | read lump by lump through the VFS; DOOM's zone cache holds the hot lumps and the kernel file cache serves the rest. The mirror still exists as `SKY_WAD_MIRROR_FALLBACK` (compile-time, default 0) in case a kernel ever loses seek again |
-| TTF (`SourceHanSerifTC`) | one 30 MB `fread` of the whole file | `TTF_ReadFontGlyfLazy()` keeps the 6 small tables and streams `glyf` one glyph at a time. Callers: `lib/stdc/outfb/printf.c` (console) and `programs/notepad` |
+| IWAD（`/mp/doom.wad`） | 整份镜像进内存（11.2 MB），绕开坏掉的 VFS seek | 经 VFS 一个 lump 一个 lump 地读；DOOM 的 zone 缓存攥着热 lump，其余交给内核文件缓存。镜像方案还留着（`SKY_WAD_MIRROR_FALLBACK`，编译期开关，默认 0），以防哪天内核又把 seek 搞丢 |
+| TTF（`SourceHanSerifTC`） | 一次 `fread` 读整个 30 MB 文件 | `TTF_ReadFontGlyfLazy()` 保留 6 张小表，`glyf` 一次流一个字形。调用方：`lib/stdc/outfb/printf.c`（控制台）和 `programs/notepad` |
 
-### Per-glyph glyf
+### 逐字形 glyf
 
-`glyf` is 28.94 MB of the 30.13 MB font, so it can't stay resident. The loader still writes a glyf
-directory record into the font image, but it points at a sliding 512 KB window at the tail of the
-image.
+`glyf` 占 30.13 MB 字体里的 28.94 MB，没法常驻。加载器仍然往字体镜像里写一条 glyf 目录记录，但它指向镜像尾部一个滑动的 512 KB 窗口。
 
-1. `stb_truetype` resolves a glyph through `stbtt__GetGlyfOffset()` = `data + glyf + loca[gid]` on
-   every access, so patching `loca` is enough; the rasterizer needed no changes.
-2. On a miss the glyph's byte slice is read into the window and its two `loca` entries are rewritten
-   to address it. Composites pull their components in with them, depth-limited.
-3. A non-resident glyph gets its `loca` pair zeroed, which stbtt reads as "empty glyph" (-1), never
-   an out-of-bounds read.
-4. When the window fills it's recycled; it only grows if one composite chain can't fit.
+1. `stb_truetype` 每次访问都通过 `stbtt__GetGlyfOffset()` = `data + glyf + loca[gid]` 解析字形，所以只要改 `loca` 就够了，光栅化器一行不用动。
+2. 未命中时把字形的字节切片读进窗口，把它的两条 `loca` 条目改成指向窗口。复合字形会把组件一起拉进来，有深度上限。
+3. 不在窗口里的字形，它的 `loca` 对清零，stbtt 读作「空字形」（-1），永远不会越界读。
+4. 窗口满了就回收；只有一整个复合链都放不下时才扩。
 
-The unpatched `loca` is mirrored once (`numGlyphs+1` uint32) so slices can still be located after
-patching. Short-loca fonts (glyf under 256 KB by definition) and TTC collections fall back to
-`TTF_ReadFontLazy()` / `TTF_ReadFont()`.
+未打补丁的 `loca` 镜像一份（`numGlyphs+1` 个 uint32），打完补丁后还能定位切片。短 loca 字体（glyf 按定义不到 256 KB）和 TTC 集合回退到 `TTF_ReadFontLazy()` / `TTF_ReadFont()`。
 
-|  | per process | both processes |
+|  | 每进程 | 两个进程 |
 |---|---|---|
-| whole-file loader | 30.13 MB | 60.26 MB |
-| per-glyph loader | 1.47 MB (1.22 MB image + 0.25 MB loca mirror) | 2.94 MB |
-| saved | 28.66 MB (20.5x) | 57.33 MB |
+| 整文件加载器 | 30.13 MB | 60.26 MB |
+| 逐字形加载器 | 1.47 MB（1.22 MB 镜像 + 0.25 MB loca 镜像） | 2.94 MB |
+| 省下 | 28.66 MB（20.5 倍） | 57.33 MB |
 
-`res/scripts/test/ttf_ondemand/` renders the same text through all three loaders and compares bitmaps
-byte for byte: a short mixed string (3880 B) and 2000 distinct CJK glyphs (479700 B, enough to force
-many window recycles). Zero differing bytes in both. The 2000-glyph run reads 1.28 MB of outline out
-of 28.94 MB. `TTF_GetGlyfStats()` reports window cap, resident bytes and fetch count.
+`res/scripts/test/ttf_ondemand/` 用三种加载器渲染同一段文字并逐字节比对位图：一段短的混合字符串（3880 B）和 2000 个不同的 CJK 字形（479700 B，足以逼出多次窗口回收）。两者都是零字节差异。2000 字形那轮从 28.94 MB 里只读了 1.28 MB 轮廓。`TTF_GetGlyfStats()` 报窗口容量、常驻字节和取字形次数。
 
-## Known limits
+## 已知限制
 
-- No audio. The kernel has no sound driver, so `doom_get_sound_buffer()` and `doom_tick_midi()` are
-  never called, and the sound/music menu entries are hidden with
-  `DOOM_FLAG_HIDE_SOUND_OPTIONS | DOOM_FLAG_HIDE_MUSIC_OPTIONS`.
-- Mouse: look and fire only. The client maps the shared PS/2 page (`graphic/mouseshare.h`) and feeds
-  `doom_mouse_move()` / `doom_button_*()` while its window has focus. The desktop still owns the
-  pointer for dragging and resizing, so there's no grab; moving off the window just stops turning.
-- Window resize gives more room, it doesn't scale. The client surface is allocated once at spawn size,
-  so the WM mirrors the 640x400 bitmap 1:1 into its presentation surface: shrinking crops, enlarging or
-  maximizing leaves paper around it. True scaling needs the client surface re-shared at the new size,
-  which is protocol work nobody has done.
-- Fixed 320x200. `doom_set_resolution()` is a no-op upstream; higher resolution requires the engine's
-  `SCREENWIDTH/HEIGHT` to stop being constants.
-- Not benchmarked on target. The host test proves the logic; guest frame rate under QEMU TCG is
-  unmeasured. The clock re-anchors every second, so an odd virtualised TSC still gets paced by the RTC.
+- 没有音频。内核没有声卡驱动，所以 `doom_get_sound_buffer()` 和 `doom_tick_midi()` 从不被调，声音/音乐菜单项用 `DOOM_FLAG_HIDE_SOUND_OPTIONS | DOOM_FLAG_HIDE_MUSIC_OPTIONS` 藏起来。
+- 鼠标：只能转视角和开火。客户端在自己窗口有焦点时映射共享 PS/2 页（`graphic/mouseshare.h`），喂 `doom_mouse_move()` / `doom_button_*()`。拖动和缩放用的指针仍归桌面管，所以没有捕获；移出窗口就停止转视角。
+- 改窗口大小只给更多空间，不缩放。客户区 surface 在启动时按当时尺寸分配一次，WM 把 640x400 位图 1:1 映进呈现 surface：缩小是裁掉，放大或最大化会留白边。真缩放要让客户区 surface 按新尺寸重新共享，这是还没人做的协议工作。
+- 固定 320x200。`doom_set_resolution()` 在上游就是空操作；更高分辨率得让引擎的 `SCREENWIDTH/HEIGHT` 不再是常量。
+- 没在目标环境跑过基准。宿主测试证明了逻辑；QEMU TCG 下 guest 帧率没量过。钟每秒重新锚定，所以哪怕虚拟化的 TSC 再怪，节奏也被 RTC 拽着。
 
-## Host verification
+## 宿主验证
 
-`programs/PureDOOM/hosttest/` runs `skyline/doom_main.c` unmodified on a desktop by faking the
-protocol page, the keyboard ring and the syscalls. With the real registered IWAD (`doom.wad`,
-11.16 MB) on a Windows host at `gcc -O2`:
+`programs/PureDOOM/hosttest/` 伪造协议页、键盘环和各个 syscall，在桌面系统上原样跑 `skyline/doom_main.c`。用真的正式版 IWAD（`doom.wad`，11.16 MB），Windows 宿主，`gcc -O2`：
 
-- boot reaches `ST_Init` and the IWAD (28.8 MB) loads through the file hooks;
-- scripted ENTERs drive menu → New Game → skill → E1M1 through the keyboard-ring protocol;
-- the game holds a steady 35 tics/s, DOOM's fixed rate;
-- dumped frames (`frame_menu.png`, `frame_game.png`) show the skill menu and first-person E1M1 with the
-  full HUD, correctly 2x-upscaled into the ARGB layout the WM shares.
+- 启动走到 `ST_Init`，IWAD（28.8 MB）经文件钩子加载完；
+- 脚本化的 ENTER 经键盘环协议走完 菜单 → New Game → 难度 → E1M1；
+- 游戏稳在 35 tics/s，DOOM 的固定速率；
+- 导出的帧（`frame_menu.png`、`frame_game.png`）能看到难度菜单和带完整 HUD 的第一人称 E1M1，正确地 2 倍放大进 WM 共享的 ARGB 布局。
 
-An earlier run with freedoom showed its own teal-green assets; that colour is the asset palette, not a
-channel bug.
+更早用 freedoom 跑过一次，它的青绿色是素材本身的配色，不是通道 bug。
 
-The test also caught the one real bug so far: a one-shot TSC calibration ran the game at ~228 tics/s
-(6.5x) on a machine without an invariant TSC. The per-second re-anchoring clock above is the fix.
+宿主测试还抓到了目前唯一的真 bug：一次性 TSC 校准在没有 invariant TSC 的机器上把游戏跑到了约 228 tics/s（6.5 倍）。上面那个每秒重新锚定的钟就是修法。
 
-## Licensing
+## 许可
 
-`PureDOOM.h` carries the id Software DOOM source license; the repository LICENSE is GPL-2.0. The shim
-links against the header and is therefore GPL-2.0-only, unlike the rest of `programs/` (MIT). Linking
-the MIT libc into a GPL-2.0 program is fine; the resulting `doom.elf` is GPL-2.0.
+`PureDOOM.h` 带 id Software 的 DOOM 源码许可；仓库 LICENSE 是 GPL-2.0。垫片链接这个头，因此是 GPL-2.0-only，和 `programs/` 里其他 MIT 的东西不同。把 MIT 的 libc 链进 GPL-2.0 程序没问题；产出的 `doom.elf` 是 GPL-2.0。
 
-The WAD is not covered by the source license. The IWAD is id Software game data and must not be
-committed; `programs/PureDOOM/.gitignore` excludes `*.wad`.
+WAD 不受源码许可覆盖。IWAD 是 id Software 的游戏数据，不能进版本库；`programs/PureDOOM/.gitignore` 排除了 `*.wad`。
 
-## 2026-11: DOOM_TINY compression mode
+## 2026-11：DOOM_TINY 压缩模式
 
-`DOOM_TINY` (default 1 in `programs/PureDOOM/Makefile`) is documented in
-[doom-extreme.md](doom-extreme.md). Summary:
+`DOOM_TINY`（`programs/PureDOOM/Makefile` 里默认 1）的细节在 [doom-extreme.md](doom-extreme.md)。摘要：
 
-- Framebuffer aliasing: `screens[0..3]` share 1×64KiB; wipe, save/load and the back screen are
-  disabled.
-- `screen_buffer` (64KiB) and `final_screen_buffer` (256KiB RGBA) are gone; the shim does a
-  palette→ARGB LUT straight into the WM surface each frame.
-- Fixed buffers drop from 640KiB to 65KiB, saving 575KiB.
-- Audio is stripped entirely (tiny audio stub), and `tools/wadtrim.py` removes 289 audio lumps:
-  `doom.wad 11,159,840 → 9,071,551 B` (81.29%).
-- `--adpcm` IMA-ADPCM 4-bit path: 122 DMX sfx `1,222,616 → 620,982 B` (3.93:1 against 16-bit PCM,
-  1.97:1 against DMX8).
-- Zone policy under DOOM_TINY: ≤80MiB → 8MiB, ≤128MiB → 10MiB, >192MiB → 12MiB.
-- QEMU gates at 2G and 64M both PASS (`res/scripts/test/doom_compact_smoke.ps1`); at 64M it runs
-  zone=8, reaches `init done`, keeps the heartbeat, zero panics.
+- 帧缓冲别名：`screens[0..3]` 共享 1×64KiB；清屏动画、存读档和后备屏全关。
+- `screen_buffer`（64KiB）和 `final_screen_buffer`（256KiB RGBA）没了；垫片每帧用调色板→ARGB LUT 直接写 WM surface。
+- 固定缓冲从 640KiB 降到 65KiB，省 575KiB。
+- 音频整个剥掉（tiny 音频桩），`tools/wadtrim.c` 删掉 289 个音频 lump：`doom.wad 11,159,840 → 9,071,551 B`（81.29%）。
+- `--adpcm` 的 IMA-ADPCM 4 位路径：122 个 DMX 音效 `1,222,616 → 620,982 B`（对 16 位 PCM 是 3.93:1，对 DMX8 是 1.97:1）。
+- DOOM_TINY 下的 zone 策略：≤80MiB → 8MiB，≤128MiB → 10MiB，>192MiB → 12MiB。
+- QEMU 2G 和 64M 两个门禁都 PASS（`res/scripts/test/doom_compact_smoke.ps1`）；64M 下跑 zone=8，走到 `init done`，心跳不断，零 panic。
 
-Limits worth stating: the WAD still streams from ext4 `/mp/doom.wad`, fixed_t and level data are not
-lossily compressed, and this is not RP2040's 384KB environment.
+值得写明的边界：WAD 仍然从 ext4 的 `/mp/doom.wad` 流式读；fixed_t 和关卡数据没做有损压缩；这不是 RP2040 的 384KB 环境。

@@ -6,7 +6,7 @@
 > 本文是实现记录，不是规划。对应代码：
 > **kernel/include/kmod/kdll.h**、**kernel/include/kmod/kmod_abi.h**、
 > **kernel/src/arch/x86_64/kmod/kdll.cpp**、**saf.cpp**、**kernel/Makefile**
-> （构建期生成 `.kout` 导出表）、**res/scripts/make_modules_saf.py**。
+> （构建期生成 `.kout` 导出表）、**tools/bin/make_modules_saf**。
 >
 > 结论：**Tier 1（内建组件）与 Tier 2（外部 .ko）已合并为一个 DynModule
 > 类别；内核镜像里不再有 .kbuiltin 组件**。40 个原组件壳各自编译成独立
@@ -185,7 +185,7 @@ folder = header + u64 num_children + u64 children[]
 file   = header + u64 size + u64 addr
 ~~~
 
-res/scripts/make_modules_saf.py 把输入目录下所有 .ko 递归收集、按 basename
+tools/bin/make_modules_saf 把输入目录下所有 .ko 递归收集、按 basename
 平铺到 root folder，确定性排序，写出一个不含目录嵌套的 SAF。内核解析器
 saf.cpp 只信任 root folder + file 节点，所有 offset 都做边界检查。
 
@@ -239,7 +239,7 @@ pwsh -File res/scripts/test/kmod_smoke.ps1 -WaitSeconds 95
 #   KMOD_SELFTEST PASS 14/14
 
 # DOSVM 真实模式往返（dosvm.ko 从 SAF 加载）
-python res/scripts/test/dosvm_trip_gate.py --wait 75
+tools/bin/dosvm_trip_gate --wait 75
 #   [dos] init: ... syscall_read=210 syscall_enter=211
 #   [dosvm] trip OK: cpu=1 gen=1 trips=1
 #   RESULT PASS

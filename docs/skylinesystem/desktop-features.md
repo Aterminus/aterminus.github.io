@@ -1,10 +1,10 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# 桌面安装程序、Settings 与 Notepad 文件对话框
+# 桌面安装程序、设置与记事本文件对话框
 
-本文记录桌面可用性增强：Installer 安装程序、桌面 Settings / Lua 配置加载界面、
-以及 Notepad 的 Open / Close 文件对话框。三者都运行在现有 WM client 模型上，
+本文记录桌面可用性增强：安装程序、桌面设置 / Lua 配置加载界面、
+以及记事本的打开 / 关闭文件对话框。三者都运行在现有窗口管理 client 模型上，
 不改变窗口几何/协议页布局；桌面内嵌 Lua 仍然是壁纸与窗口主题的执行引擎。
 
 ## 1. 组成与入口
@@ -83,18 +83,18 @@ desktop 在每帧轮询所有 WM client 的 `CMD_SEQ`；收到 `LOAD_LUA` 后：
 串口证据：`[desktop] theme: load path=/mp/theme_xxx.lua rc=0 radius=<n>`，
 以及重载后的 `[desktop] lua: style ...` / `[desktop] lua: wallpaper: script-painted ...`。
 
-## 4. Notepad Open / Close 对话框
+## 4. 记事本打开 / 关闭对话框
 
 `programs/notepad/main.cpp` 增加模态文件对话框（键盘操作，不改窗口几何）：
 
 | 快捷键 | 行为 |
 |---|---|
-| Ctrl+O | Open 对话框：读 `/mp/files.index` 的 `显示名|/mp/路径` 列表（缺失时内置 3 项 fallback）+ Cancel；Up/Down/Enter/Esc |
-| Ctrl+W | Close 对话框：**Save and Close / Discard and Close / Cancel**；Up/Down/Enter/Esc |
+| Ctrl+O | 打开对话框：读 `/mp/files.index` 的 `显示名|/mp/路径` 列表（缺失时内置 3 项兜底）+ 取消；Up/Down/Enter/Esc |
+| Ctrl+W | 关闭对话框：**保存并关闭 / 放弃并关闭 / 取消**；Up/Down/Enter/Esc |
 | Ctrl+S | 直接保存到当前路径（无路径时 `/mp/notes.txt`），状态栏短暂显示 `Saved: ...` |
 
-Open 读取文件按 `\n` 拆行、处理 CRLF、超长行/超行数截断；失败留在对话框并显示原因。
-Close 的 Save 失败也不会退出；Discard 直接 `sys_exit(0)`，WM 自动回收窗口。
+打开时读文件按 `\n` 拆行、处理 CRLF、超长行/超行数截断；失败留在对话框并显示原因。
+关闭对话框里点保存失败也不会退出；放弃直接 `sys_exit(0)`，窗口管理器自动回收窗口。
 串口标记（供无头门禁）：
 `[notepad] start content=WxH`、`[notepad] dialog=open items=N`、
 `[notepad] opened path=... bytes=...`、`[notepad] dialog=close`、`[notepad] saved ...`、
@@ -251,7 +251,7 @@ make os-pkg          # 生成 programs/bin/os.pkg，并 e2cp 到 disk.img:/os.pk
 ```
 
 `cm` / `ma` 在 kernel 与 programs 构建完成后自动调用 `os-pkg`。包由
-`res/scripts/build_os_pkg.py` 生成，格式：
+`tools/bin/build_os_pkg` 生成，格式：
 
 ```
 magic "SKYOS1\0\0"
@@ -370,7 +370,7 @@ A1..A8 PASS；E1..E6 PASS
   写接口，bootloader 安装仍由构建期 ISO/HDD 镜像负责。
 - 目标盘是 QEMU 的 ext4 `disk.img`；FAT/SAF 目标返回 `-ENOSYS`。
 - 默认不复制专有 `doom.wad` 和可选 TTF 字体；需要时用
-  `build_os_pkg.py --with-doom-wad` 或安装后手动 e2cp。
+  `tools/bin/build_os_pkg --with-doom-wad` 或安装后手动 e2cp。
 - 重复运行 Setup 会覆盖 `/mp/system` 文件（ext4_dir_mk 幂等，文件 wb 截断）。
 
 ## 11. 开始菜单 + Explorer 文件浏览器（2026-11）
@@ -452,7 +452,7 @@ DOOM、Console、About...。启动时不自动拉起 Explorer（与 DOOM 相同�
 
 - `programs/Makefile`：`make -C explorer` + `e2cp explorer.elf disk.img:/`；
   `clean` 同时清理 Explorer 产物。
-- `res/scripts/build_os_pkg.py` 的 `PROGRAM_ELFS` 早已包含 `explorer`
+- `tools/bin/build_os_pkg` 的 `PROGRAM_ELFS` 早已包含 `explorer`
   （此前缺程序，Setup 包会跳过该文件），现在 `make os-pkg` 会把它打进
   `/mp/system/programs/explorer.elf`（包从 28 变为 29 个 entry）。
 - 镜像拷贝坑（实测）：Explorer 是新增文件，`e2cp` 覆盖一个刚由 `e2cp`
@@ -467,7 +467,7 @@ DOOM、Console、About...。启动时不自动拉起 Explorer（与 DOOM 相同�
 ### 11.6 运行验证
 
 ```powershell
-python -u res/scripts/test/start_explorer_smoke.py --wait 180 --action-wait 35
+tools/bin/start_explorer_smoke --wait 180 --action-wait 35
 ```
 
 脚本用 headless QEMU + HMP `sendkey` 驱动，断言：桌面 ready → Ctrl+Alt+B
@@ -537,7 +537,7 @@ A1..A8 / E1..E2 全部 PASS；E1 diff cells=2662，E2 diff cells=6774
 > 一致（同一次点击序列里它报 3735 ms，真实约 0.37 s），拿它做时间窗判断会
 > 直接判错（Explorer 的双击窗口就踩过）。
 
-探针：`res/scripts/test/input_latency_probe.py`。它 Ctrl+Alt+N 聚焦 Notepad →
+探针：`tools/bin/input_latency_probe`。它 Ctrl+Alt+N 聚焦 Notepad →
 铺 10 行文本 → 注入字母键；再 Ctrl+Alt+B → Enter 拉起 Explorer → 注入 40 个
 方向键，然后从串口日志里取最后一组 p50/p99。
 
@@ -632,7 +632,7 @@ WM 写 / 客户端读的鼠标事件区（与 [10..15] 的命令邮箱方向相�
 
 ### 13.3 门禁
 
-`res/scripts/test/start_explorer_smoke.py` 在原 A1..A8 / E1..E2 之外新增
+`tools/bin/start_explorer_smoke` 在原 A1..A8 / E1..E2 之外新增
 鼠标阶段（用 HMP `mouse_move` + `mouse_button` 注入真实 PS/2 事件）：
 
 ```
@@ -668,7 +668,7 @@ E1（"菜单帧与基准帧不同"）也从"固定等 1.5 s 后截一次"改成�
 
 ### 14.1 现象与复现率
 
-QA 复跑 `start_explorer_smoke.py` 16 次，1 次整机 halt（~6%）。崩点固定出现在
+QA 复跑 `tools/bin/start_explorer_smoke` 16 次，1 次整机 halt（~6%）。崩点固定出现在
 鼠标阶段的第二次 Explorer 启动（PID 14，第一次启动 + A1..A8 都正常）：
 
 ```
@@ -742,11 +742,11 @@ pagemap 正在用的 VMA 节点的 `parent/left/right/color` 被写成任意值�
 
 | 门禁 | 结果 |
 |---|---|
-| `start_explorer_smoke.py`（含 A1..A8 / E1..E2 / M0..M4 鼠标阶段）| **7 次连跑全 PASS**（0 warning）|
-| `client_churn_gate.py --cycles 10` / `--cycles 15`（同一 boot 内反复开关窗口）| **PASS**（10/10、15/15 全部 spawn→exit→reap，0 panic/STALL/#PF）|
-| `boot_stability_5x.py` | **PASS 5/5** |
+| `tools/bin/start_explorer_smoke`（含 A1..A8 / E1..E2 / M0..M4 鼠标阶段）| **7 次连跑全 PASS**（0 warning）|
+| `tools/bin/client_churn_gate --cycles 10` / `--cycles 15`（同一 boot 内反复开关窗口）| **PASS**（10/10、15/15 全部 spawn→exit→reap，0 panic/STALL/#PF）|
+| `tools/bin/boot_stability_5x` | **PASS 5/5** |
 
-`client_churn_gate.py` 是为这个 bug 新增的放大器：单次启动只采样一次
+`tools/bin/client_churn_gate` 是为这个 bug 新增的放大器：单次启动只采样一次
 "进程退出"窗口，而它在一个 boot 里做 N 次 spawn→exit，把 UAF 的命中概率放大
 N 倍，同时也覆盖新加的 munmap 路径。
 
@@ -781,7 +781,7 @@ N 倍，同时也覆盖新加的 munmap 路径。
 "按下去到 Notepad 上看见字"的延迟。两者不是一回事：修复后客户端内部
 `input_lat` 已经到微秒级，但屏幕仍然几百毫秒才变。
 
-新增 `res/scripts/test/display_latency_probe.py`：HMP 注入一个键，轮询真实
+新增 `tools/bin/display_latency_probe`：HMP 注入一个键，轮询真实
 `screendump` 直到 Notepad 文本行出现新墨迹，测的是端到端上屏延迟。
 初版探针（下称旧探针）以"窗口区域像素 hash 变化"为判据，修复前实测
 （6 样本）：p50 413.8 ms / p99 447.6 ms。
@@ -845,7 +845,7 @@ N 倍，同时也覆盖新加的 munmap 路径。
 | 端到端 `e2e_lat`（内核入环→画完，20 行） | — | p50 195 µs / p99 408 µs |
 | TTF 字形缓存命中率 | — | 99 %（`glyf fetch=36`） |
 
-修正探针 `display_latency_probe.py` 的关键改动（对应 15.6 的 B-1..B-6）：
+修正探针 `tools/bin/display_latency_probe` 的关键改动（对应 15.6 的 B-1..B-6）：
 
 1. 自动定位文本行：先发一个校准键 `'a'`，取整帧 diff 的 bbox 并排除
    底部 60 px 任务栏（2 Hz 时钟）与状态栏，得到紧条带
@@ -871,12 +871,12 @@ N 倍，同时也覆盖新加的 munmap 路径。
 把"帧提交已接通"与 2 Hz 时钟兜底（~500 ms）分开；不再沿用旧探针标定的
 绝对 SLA。两次运行 `RESULT: PASS`，探针轮询开销 86.5–89.8 ms/次。
 
-脚本与镜像：`start_explorer_smoke.py` / `client_churn_gate.py` 的随机端口
+脚本与镜像：`tools/bin/start_explorer_smoke` / `tools/bin/client_churn_gate` 的随机端口
 改为 bind+listen 预检（原来偶发落到 Windows 保留段，QEMU 直接退出、
 表现为 rc=1 且无任何断言输出）；串口日志改用截断而非 `os.remove`
 （Windows safe-delete 会拦截删除导致旧数据污染断言），并在 `finally` 里
 把含 `STALL / #PF / panic` 的串口自动另存为
-`*_fatal_<时间戳>_<pid>.log`。`input_latency_probe.py` 另修三处 bug：
+`*_fatal_<时间戳>_<pid>.log`。`tools/bin/input_latency_probe` 另修三处 bug：
 单捕获组被当字符串取 `[0]`（61→6）、`drive_keys` 读到 prefill 旧统计行
 提前返回、Ctrl+S 被键盘环淹没后重试。
 

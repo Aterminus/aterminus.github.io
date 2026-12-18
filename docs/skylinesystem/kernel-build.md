@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# 内核组件构建说明（Build Guide）
+# 内核组件构建说明
 
 > 面向两类读者：想把内核/组件改动构建出来并验证的人，以及想新增一个内建组件或
 > `.ko` 的人。文中所有命令、路径、段名、宏行为均对应本仓库当前的
@@ -32,7 +32,7 @@
    fatfs 完整实现、lwIP 协议栈、file-cache core、ACPI 解析/MADT、RTC、
    fd_manager core、HPET、LAPIC/IOAPIC、sched_bench 已迁）。
 3. **demo .ko + SAF**：`kernel/modules/loadable/*.cpp` 编成 18 个 demo/扩展
-   `.ko`；`make modules-saf` 用 `res/scripts/make_modules_saf.py` 把 58 个
+   `.ko`；`make modules-saf` 用 `tools/bin/make_modules_saf` 把 58 个
    `.ko` 打进一个 `bin-x86_64/modules.saf`。Limine 只加载这个 SAF；启动时
    `KmodSafIngest` 解析入池，`KmodBootLoad` 按依赖拓扑加载 43 个 BOOT 模块。
 
@@ -202,7 +202,7 @@ ld.lld <obj...> [x86mem/memops.o] -nostdlib -static -z max-page-size=0x1000 \
 
 - `.kout` 当前 260 项：mem/log/epoch/libc/time/klib/sync/algo/dynlink
   + 197 项 kernel.component.v1；
-- 197 项由 `res/scripts/gen_component_exports.py` 在**构建期**从 40 个组件
+- 197 项由 `tools/bin/gen_component_exports` 在**构建期**从 40 个组件
   .ko 的未定义符号生成：`kernel/Makefile` 在链接前把它写成
   `obj-<arch>/generated/component_exports.S`，每条记录 `.quad <symbol>`，
   地址由最终链接重定位；仓库里不再保存符号清单源码。已被其他 `.ko`
@@ -424,8 +424,8 @@ pwsh -File res/scripts/test/kmod_smoke.ps1 `
 | `kernel/src/arch/x86_64/kmod/builtin.cpp` | 描述符扫描/校验/拓扑加载/回滚 |
 | `kernel/src/arch/x86_64/kmod/saf.cpp` | SAF 解析 + trusted 入库 |
 | `kernel/Makefile` 生成的 `obj-<arch>/generated/component_exports.S` | 构建期 `.kout` 导出表（197 项；`.quad <symbol>` 由链接器解析地址） |
-| `res/scripts/gen_component_exports.py` | 构建期从组件 .ko 未定义符号生成上述汇编 |
-| `res/scripts/make_modules_saf.py` | 58 个 .ko -> modules.saf |
+| `tools/bin/gen_component_exports` | 构建期从组件 .ko 未定义符号生成上述汇编 |
+| `tools/bin/make_modules_saf` | 58 个 .ko -> modules.saf |
 | `kernel/src/arch/x86_64/kmod/kmod_core.cpp` | `KmodInit`/`KmodBootIngest`/`KmodBootLoad` 入口 |
 | `kernel/src/arch/x86_64/kmod/elf_loader.cpp` | ET_REL 加载器（`.ko`） |
 | `kernel/src/arch/x86_64/kmod/governance.cpp` | 加载事务/依赖图/热替换/卸载 |

@@ -1,178 +1,133 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# SMP: multi-core boot and per-CPU state
+# SMP：多核启动与 per-CPU 状态
 
-Source: `kernel/modules/x86_64/smp/smp.cpp` (about 9 KB).
+源码：`kernel/modules/x86_64/smp/smp.cpp`（约 9 KB）。
 
-## 1. Boot
+## 1. 启动
 
-CPUs are enumerated through the Limine multiprocessor protocol. The BSP brings the APs up.
+CPU 通过 Limine 的多处理器协议枚举。BSP 负责把 AP 拉起来。
 
 ```text
-smp_init()  (on the BSP)
-  ├─ record bsp_cpu->lapic_id, build the apic_id_to_logical[] mapping
-  ├─ smp_setup_thread_queue(bsp)   // one RBTree runqueue per CPU
-  ├─ smp_setup_kstack(bsp)         // kernel stack + TSS IST/RSP0
+smp_init()  (在 BSP 上)
+  ├─ 记下 bsp_cpu->lapic_id，建立 apic_id_to_logical[] 映射
+  ├─ smp_setup_thread_queue(bsp)   // 每 CPU 一棵红黑树运行队列
+  ├─ smp_setup_kstack(bsp)         // 内核栈 + TSS IST/RSP0
   ├─ EnableFSGSBASE(bsp)
   ├─ simd_cpu_init(bsp)
-  └─ iterate over mp_response->cpus[]:
-        allocate a cpu_t for each AP, fill in lapic_id/logical_id,
-        set mp_info->goto_address = smp_cpu_init,
-        the BSP waits in a pause loop until started_count == the number of remaining cores
+  └─ 遍历 mp_response->cpus[]：
+        给每个 AP 分配 cpu_t，填 lapic_id/logical_id，
+        设 mp_info->goto_address = smp_cpu_init，
+        BSP 在 pause 循环里等到 started_count == 剩余核数
 ```
 
-Each AP enters `smp_cpu_init(mp_info)`:
+每个 AP 进 `smp_cpu_init(mp_info)`：
 
 ```text
-switch to kernel_pagemap
+切到 kernel_pagemap
   → GDT::Init(logical_id) + idt_reinit(logical_id)
-  → take smp_lock, fill in cpu_t: self/id/lapic_id, initialize the cslab free list
-  → wrmsr KERNEL_GS_BASE / IA32_GS_MSR = cpu_t*   ← the foundation of this_cpu()
+  → 拿 smp_lock，填 cpu_t：self/id/lapic_id，初始化 cslab 空闲链
+  → wrmsr KERNEL_GS_BASE / IA32_GS_MSR = cpu_t*   ← this_cpu() 的根基
   → LAPIC::Init + InitTimer
-  → EnableFSGSBASE(cpu) (if unsupported, WRFSBASE falls back to the plain version)
+  → EnableFSGSBASE(cpu)（不支持时 WRFSBASE 走普通版本）
   → smp_setup_kstack
   → idt_install_irq_cpu(SCHED_VEC, Schedule::Internal::Switch)
   → syscall_init()
   → smp_setup_thread_queue()
   → sse_enable / fpu_init / simd_cpu_init / cpu_simd_mask
   → enable_smep_smap()
-  → zero the tv1/tv2/tv3 timer buckets
-  → allocate the per-CPU file_cache and register the write-back callback
-  → started_count++, update smp_last_cpu
-  → LAPIC::Oneshot(SCHED_VEC, base_quantum*ticks)   // arm the first tick
+  → 清零 tv1/tv2/tv3 定时桶
+  → 分配 per-CPU file_cache 并注册回写回调
+  → started_count++，更新 smp_last_cpu
+  → LAPIC::Oneshot(SCHED_VEC, base_quantum*ticks)   // 装上第一拍
   → sti
-  → sched_idle()   ← does not return; the first Switch snapshots this context as the idle thread
+  → sched_idle()   ← 不返回；第一次 Switch 把这个上下文快照成 idle 线程
 ```
 
-## 2. Getting the per-CPU pointer
+## 2. 怎么拿到 per-CPU 指针
 
-- Once `smp_started` is set, `this_cpu()` is `movq %%gs:0, %0`. The GS base was written to
-  `IA32_GS_MSR` at AP startup, so every core reads its own `cpu_t*` without a lock or an array index.
-- Before `smp_started`, during very early boot, it returns `bsp_cpu`.
-- Per-CPU data: `dyn_ctx[]` (scheduling feedback stats), `per_cpu_steal_throttle[]`,
-  `per_cpu_steal_cursor[]`, `g_tlb_batch[]`, `cslab` (SLAB free chain), `file_cache`.
+- `smp_started` 置位之后，`this_cpu()` 就是 `movq %%gs:0, %0`。GS 基址在 AP 启动时写进 `IA32_GS_MSR`，所以每个核读自己的 `cpu_t*`，不用锁也不用数组下标。
+- `smp_started` 之前的最早期启动里，它返回 `bsp_cpu`。
+- per-CPU 数据：`dyn_ctx[]`（调度反馈统计）、`per_cpu_steal_throttle[]`、`per_cpu_steal_cursor[]`、`g_tlb_batch[]`、`cslab`（SLAB 空闲链）、`file_cache`。
 
-## 3. Feature detection and fallbacks
+## 3. 特性检测与回退
 
-| Feature | Detection | When unsupported |
+| 特性 | 检测 | 不支持时 |
 |---|---|---|
-| FSGSBASE | `cpuid.(7,0).ebx & (1<<5)` | `WRFSBASE` uses the plain version, no crash |
+| FSGSBASE | `cpuid.(7,0).ebx & (1<<5)` | `WRFSBASE` 走普通版本，不崩 |
 | SMEP/SMAP | `enable_smep_smap()` | — |
-| XSave / AVX | `simd_cpu_init` stores `XsaveSize/MaskLo/MaskHi` | the thread fx_area is sized to what the CPU actually offers |
-| SSE/FPU | `fpu_init()` | `hcf()` immediately |
+| XSave / AVX | `simd_cpu_init` 存下 `XsaveSize/MaskLo/MaskHi` | 线程的 fx_area 按 CPU 实际提供的尺寸分配 |
+| SSE/FPU | `fpu_init()` | 直接 `hcf()` |
 
-## 4. Two boot-time stalls and their fixes
+## 4. 两个启动期卡顿和它们的修法
 
-1. An AP must arm its first tick before idling. An AP that `hlt`s with its LAPIC timer off can
-   sleep until some unrelated IPI arrives if the wake-up IPI is lost — 14 seconds was observed. Arm
-   the oneshot first, then `hlt`, so the scheduler pulls every base slice back at least once.
-2. IPI wake-up on push. After pushing a task onto a core sitting in `hlt`, issue
-   `LAPIC::IPI(target->lapic_id, SCHED_VEC)` right away instead of waiting for it to wake on its own.
+1. AP 进 idle 之前必须先装好第一拍。LAPIC 定时器关着就 `hlt` 的 AP，如果唤醒 IPI 丢了，可能要等到一条不相干的 IPI 才醒——观测到过 14 秒。先装 oneshot 再 `hlt`，保证调度器至少把每个基础时间片拉回来一次。
+2. push 时立刻 IPI 唤醒。把一个任务推到已经 `hlt` 的核上之后，立刻发 `LAPIC::IPI(target->lapic_id, SCHED_VEC)`，别等它自己醒。
 
-## 5. Interrupts and timer buckets
+## 5. 中断与定时桶
 
-- Each CPU owns a three-level timer wheel `tv1/tv2/tv3`. The `timer_cpu` field records which core
-  owns a thread's timer, and it is updated whenever a thread is stolen or pushed, so a timer never
-  expires on the old core.
-- SCHED_VEC is the scheduler IPI vector; `LAPIC::IPI` and `IPIOthers` drive cross-core scheduling.
-- The IOAPIC routes GSIs to a chosen LAPIC. PIT GSI0 is redirected to vector 32 on the BSP, see
-  [architecture.md](architecture.md).
+- 每个 CPU 有自己的三级定时轮 `tv1/tv2/tv3`。`timer_cpu` 字段记着一个线程的定时器归哪个核，线程被偷或被推时跟着更新，定时器不会在旧核上过期。
+- SCHED_VEC 是调度 IPI 向量；`LAPIC::IPI` 和 `IPIOthers` 驱动跨核调度。
+- IOAPIC 把 GSI 路由到指定的 LAPIC。PIT GSI0 重定向到 BSP 上的 32 号向量，见 [architecture.md](architecture.md)。
 
-## 6. Affinity
+## 6. 亲和性
 
-- `cpu_simd_mask(cpu)` is the core's SIMD instruction-set bitmap, not an SMT or topology mask. The
-  kernel holds no APIC-ID or core-sibling topology data at all.
-- Load balancing prefers pushing and stealing within the same mask; see [scheduler.md](scheduler.md).
-- Compositor workers are pinned by online CPU count, one horizontal strip per core; see
-  [gui.md](gui.md).
+- `cpu_simd_mask(cpu)` 是核的 SIMD 指令集位图，不是 SMT 或拓扑掩码。内核根本不持有 APIC-ID 或核兄弟拓扑数据。
+- 负载均衡优先在同一掩码内推或偷；见 [scheduler.md](scheduler.md)。
+- 合成器的 worker 按在线 CPU 数钉核，一核一条横带；见 [gui.md](gui.md)。
 
-## 7. The wall clock can freeze, so never use `PIT::TimeSinceBootMS()` as a deadline
+## 7. 墙钟会冻住，所以别拿 `PIT::TimeSinceBootMS()` 当截止期
 
-PIT GSI0 goes to the BSP only (`IOAPIC::RemapIRQ(bsp_cpu->lapic_id, 0, 32)` in `init.cpp`), which
-means `TicksSinceBoot` only increments in the BSP's interrupt context. Any CPU spinning on a lock
-with interrupts disabled — the BSP especially — freezes the global wall clock, and every wait
-bounded by `PIT::TimeSinceBootMS()` turns into an unbounded spin.
+PIT GSI0 只送到 BSP（`init.cpp` 里的 `IOAPIC::RemapIRQ(bsp_cpu->lapic_id, 0, 32)`），也就是说 `TicksSinceBoot` 只在 BSP 的中断上下文里加。任何关中断自旋等锁的 CPU——尤其是 BSP——都会把全局墙钟冻住，所有以 `PIT::TimeSinceBootMS()` 为界的等待就变成无限自旋。
 
-That is how ordinary lock contention became a whole-system hang:
+一次普通的锁争用就是这样变成整机卡死的：
 
 ```
-BSP spins on a lock with IF=0
-  -> PIT IRQ0 not delivered -> TicksSinceBoot frozen
-  -> a lock holder inside LazyTLB::WaitAcks never reaches its 100 ms deadline
-  -> it never releases pt_lock/vma_lock
-  -> the BSP spins forever
+BSP 关中断（IF=0）自旋等锁
+  -> PIT IRQ0 送不进来 -> TicksSinceBoot 冻住
+  -> LazyTLB::WaitAcks 里持锁的一方永远到不了它的 100 ms 截止期
+  -> 它永远不放 pt_lock/vma_lock
+  -> BSP 永远自旋
 ```
 
-`VMM::Free` walks straight into this: it takes `pm->vma_lock` and `pm->pt_lock`,
-`LazyTLB::BatchBegin()` issues `cli`, and then `FreeOwnedRegion` calls `LazyTLB::ShootdownFence`
-from inside that window — waiting for remote ACKs with interrupts off, on a clock it is itself
-freezing.
+`VMM::Free` 直接一脚踩进去：它拿 `pm->vma_lock` 和 `pm->pt_lock`，`LazyTLB::BatchBegin()` 发 `cli`，紧接着 `FreeOwnedRegion` 就在这个窗口里调 `LazyTLB::ShootdownFence`——关着中断等远端 ACK，等的还是自己被冻住的钟。
 
-Rules that came out of it:
+由此定下的规矩：
 
-1. Deadlines use `PIT::MonotonicMS()` (TSC-derived once `sched_tsc_per_ms()` is calibrated, PIT
-   otherwise). `TimeSinceBootMS()` is for accounting and uptime only.
-2. Pair every wall-clock deadline with a bounded spin count, so even a completely broken clock can't
-   wedge a core.
-3. Don't wrap a remote lock acquisition in `cli/sti` "just in case". `LazyTLB::SendTarget` used to do
-   that around the target's queue lock; on the BSP it blocked PIT IRQs, and since the local IPI
-   handler only ever takes this CPU's queue lock and we never send to ourselves, the `cli` bought
-   nothing.
-4. When a queue is collapsed or short-circuited, settle every dropped request's ACK (`DoAck`).
-   Discarding work without settling leaves the initiator waiting for a completion that can't arrive.
-5. `spinlock_unlock` must be a release store. A relaxed `movl` lets the compiler sink
-   critical-section writes past the unlock.
+1. 截止期用 `PIT::MonotonicMS()`（`sched_tsc_per_ms()` 校准后走 TSC，否则走 PIT）。`TimeSinceBootMS()` 只用于记账和 uptime。
+2. 每个墙钟截止期都要配一个自旋计数上限，就算钟完全坏了也不能把一个核楔死。
+3. 别为了「保险」把拿远端锁包进 `cli/sti`。`LazyTLB::SendTarget` 以前在目标队列锁外头这么干过；在 BSP 上它挡住 PIT IRQ，而本地 IPI 处理只拿本核的队列锁、我们也从不给自己发，这个 `cli` 什么也没买来。
+4. 队列合并或短路时，每个被丢掉的请求都要收尾 ACK（`DoAck`）。丢掉工作却不销账，发起方就会一直等一个到不了的完成。
+5. `spinlock_unlock` 必须是 release 存储。放松的 `movl` 会让编译器把临界区写操作沉到解锁之后。
 
-### 7.1 Making the clock stall-proof
+### 7.1 把钟做成不怕停顿
 
-Switching every waiter to `MonotonicMS()` isn't enough: the timer wheel, `Schedule::Sleep` and
-vruntime accounting all read `TimeSinceBootMS()`, and two disagreeing clocks are worse than one bad
-one. So `TimeSinceBootMS()` got its own guard. When the PIT falls more than
-`PIT_STALL_GUARD_MS` (250 ms) behind the TSC it returns the TSC value, and a CAS-raised monotonic
-floor (`g_ms_floor`) keeps `now` from going backwards when the PIT catches up.
+光把所有等待方换成 `MonotonicMS()` 不够：定时轮、`Schedule::Sleep` 和 vruntime 记账都在读 `TimeSinceBootMS()`，两个打架的钟比一个坏钟更糟。所以 `TimeSinceBootMS()` 自己也加了守卫：当 PIT 落后 TSC 超过 `PIT_STALL_GUARD_MS`（250 ms）时返回 TSC 值，并用一个 CAS 抬高的单调下限（`g_ms_floor`）防止 PIT 追上来时 `now` 倒退。
 
-250 ms is far larger than any plausible TSC-vs-PIT drift, so on a healthy machine the function is
-bit-for-bit what it was; it only engages on a genuine freeze.
+250 ms 远大于任何可能的 TSC 与 PIT 漂移，健康机器上这个函数逐位不变，只有真冻住时才介入。
 
-### 7.2 A wedged `printk` silences the machine
+### 7.2 被楔死的 `printk` 会让机器噤声
 
-`printf_` formats into a stack buffer and then emits it byte by byte while holding `ptf_lock`. An
-unbounded wait there is not local: every other core trying to log blocks on the same lock, and the
-serial log stops dead, often mid-line (`[INFO] [lw`). When the log goes quiet, the last printed
-line is not where it hung.
+`printf_` 先在栈缓冲里格式化，再一个字节一个字节往串口吐，全程持 `ptf_lock`。那里一旦无限等待就不是本地的事：其他核一查日志就堵在同一把锁上，串口日志戛然而止，还常常停在半行（`[INFO] [lw`）。日志静了，不等于最后打出来的那行就是卡住的地方。
 
-`Serial::_Write` used to be `while (!_CanWrite());`. It is bounded now.
+`Serial::_Write` 原来是 `while (!_CanWrite());`，现在有界了。
 
-### 7.3 Waits on the scheduling side
+> 后来的变化：全局 `ptf_lock` 整个删掉了。串口所有权改成 CAS 令牌（`ptf_writer = cpu_id + 1`）——持锁期间开着中断时，一旦中断里的代码 `Schedule::Yield()`，自旋锁会跟着被换下去的线程走，令牌不会。本核重入的打印改走每核 512B 延迟缓冲，由外层消息写完、仍持令牌时补发，这样 `[fc-nn] ...` 这样的行不会再插进别的核的半个行里。
 
-`wait_for_transfer`, `kill_thread_batch` and `WaitForThreadOffCpu` in `task.cpp` run in the
-process-exit path. Their "give up instead of Panic" escapes were computed from
-`TimeSinceBootMS()`, so when that clock froze the escapes never fired and the loops became silent
-infinite spins. They use `MonotonicMS()` plus a spin-count floor now. `WaitForThreadOffCpu` still
-refuses to return early: freeing a thread that is still current on another core is a
-use-after-free.
+### 7.3 调度侧的等待
 
-### 7.4 Calibrate the TSC against HPET, not the PIT
+`task.cpp` 里的 `wait_for_transfer`、`kill_thread_batch` 和 `WaitForThreadOffCpu` 跑在进程退出路径上。它们「放弃而不是 Panic」的逃逸条件原来按 `TimeSinceBootMS()` 算，钟一冻逃逸就永远不触发，循环变成静默死转。现在用 `MonotonicMS()` 加自旋计数下限。`WaitForThreadOffCpu` 仍然拒绝提前返回：释放一个在别的核上还是 current 的线程就是 use-after-free。
 
-`sched_calibrate_tsc()` used to measure against `PIT::TimeSinceBootMS()`, which only moves inside
-the BSP's IRQ0 handler. Calibration runs on the boot path right after `Schedule::Install()`, where
-the BSP is typically inside an interrupts-off window — so the window measured 0 ms and
-`g_tsc_per_ms` stayed 0 forever. That silently disabled every `MonotonicMS()` deadline (TLB shootdown
-ACKs, process-exit waits) and the stall guard, and the system survived on spin-count floors alone.
+### 7.4 TSC 拿 HPET 校准，别拿 PIT
 
-The baseline is `HPET::GetTimeNS()` now: an MMIO read of the main counter with no interrupt
-dependency. Two traps:
+`sched_calibrate_tsc()` 原来对着 `PIT::TimeSinceBootMS()` 量，而那个钟只在 BSP 的 IRQ0 处理里走。校准跑在启动路径上、紧跟 `Schedule::Install()`，这时 BSP 通常正处在关中断的窗口里——于是量出来的窗口是 0 ms，`g_tsc_per_ms` 永远是 0。这静默废掉了所有 `MonotonicMS()` 截止期（TLB shootdown ACK、进程退出等待）和停顿守卫，系统全靠自旋计数下限活着。
 
-- `HPET::GetTimeNS()` falls back to `PIT::TicksSinceBoot` when HPET is absent, and that is ticks,
-  not nanoseconds. Check `HPET::Available()` before using it as an ns baseline.
-- The result is sanity-checked at 100 MHz – 100 GHz; a mis-parsed `counter_clk_period` would poison
-  every deadline at once.
+基线换成 `HPET::GetTimeNS()`：直接 MMIO 读主计数器，不依赖中断。两个坑：
 
-### 7.5 Detect a frozen PIT by stall, not by drift
+- 没有 HPET 时 `HPET::GetTimeNS()` 会回退到 `PIT::TicksSinceBoot`，那是 ticks 不是纳秒。拿它当 ns 基线之前先查 `HPET::Available()`。
+- 结果按 100 MHz – 100 GHz 做合理性检查；`counter_clk_period` 解析错了会一次毒化所有截止期。
 
-The `TimeSinceBootMS()` guard fires when the PIT reading itself hasn't changed while the TSC has
-moved past `PIT_STALL_GUARD_MS` — not when the TSC merely leads the PIT. The difference matters: a
-drift test isn't immune to calibration error, since a TSC running 2x fast would trip it permanently
-and quietly change scheduler behaviour, while a stall test can only fire when the tick genuinely
-stops. On a healthy machine it never fires, and the function stays bit-for-bit identical.
+### 7.5 判 PIT 冻住看停顿，不看漂移
+
+`TimeSinceBootMS()` 的守卫在「PIT 读数自己不变、而 TSC 已经走过 `PIT_STALL_GUARD_MS`」时触发——不是 TSC 稍微领先 PIT 就触发。差别很要紧：漂移测试挡不住校准误差，一个跑快 2 倍的 TSC 会让它永久触发、悄悄改变调度行为；停顿测试只会在 tick 真的停了时开火。健康机器上它从不触发，函数逐位不变。

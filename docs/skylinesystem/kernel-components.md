@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
-# 内核组件化重构（kernel components）
+# 内核组件化重构
 
 > 目标：整个内核的组件都进入同一套私有契约型链接与治理机制，而不只是做一个
 > 外部 `.ko` 加载器 + 演示模块。
@@ -360,7 +360,7 @@ pwsh -File res/scripts/test/kmod_smoke.ps1          # QEMU 无头串口门禁：
 
 ### 13.4 验证
 
-`res/scripts/test/boot_stability_5x.py`：连续 5 次冷启动，要求每次都出现
+`tools/bin/boot_stability_5x`：连续 5 次冷启动，要求每次都出现
 `[perf] desktop ready in`，且日志里没有 `bad ELF header` / `prepare failed` /
 `[elfimg] short read` / panic / STALL。
 
@@ -374,7 +374,7 @@ BOOT STABILITY (5 runs)
 BOOT STABILITY: PASS (5/5 ready)
 ```
 
-`start_explorer_smoke.py`（菜单/Explorer/键盘/鼠标）同为 PASS。桌面输入延迟
+`tools/bin/start_explorer_smoke`（菜单/Explorer/键盘/鼠标）同为 PASS。桌面输入延迟
 与鼠标投递的实测数据见 `docs/desktop-features.md` 第 12~14 节。
 
 
@@ -388,5 +388,5 @@ pagemap 正在用的 VMA 节点被页表/用户页覆写，下一次 `rb_insert`
 空操作，唯一同步手段就是这把锁）；`rb_insert_raw()` 对"parent 红但无祖父"
 做了收敛防御，坏树不再打死整机。
 
-详细根因/修复/验证（7 次冒烟 + 新 `client_churn_gate.py` 10/15 轮窗口开关扰动
+详细根因/修复/验证（7 次冒烟 + 新 `tools/bin/client_churn_gate` 10/15 轮窗口开关扰动
 + 5 次启动）见 `docs/desktop-features.md` 第 14 节。

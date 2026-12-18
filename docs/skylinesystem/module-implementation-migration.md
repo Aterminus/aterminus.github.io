@@ -152,7 +152,7 @@ e1000 实测（-netdev user + e1000）:
 ext4 + syscall.file 实测:
   [fs.rootfs] mounted sata0 at /mp/
   [kmod] syscall bind: kernel.syscall.file -> 8 builtin fixed
-  client_churn_gate.py --cycles 5: C1..C6 全 PASS
+  tools/bin/client_churn_gate --cycles 5: C1..C6 全 PASS
 
 syscall.proc/mem 实测:
   [kmod] syscall bind: kernel.syscall.proc -> 9 builtin fixed
