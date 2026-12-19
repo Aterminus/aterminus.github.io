@@ -1177,21 +1177,21 @@ Notepad 以前只能显示一屏文本，向下翻页要靠移动光标把内容
 
 ### 16.8 文件系统重写：SkyExt4 与 SkyFAT
 
-原先的 `lwext4` 与 `fatfs` 目录整体删除，替换成原创实现，内核里不再保留这两份第三方源码：
+原先的 `lwext4` 与 `fatfs` 目录整体删除，替换成原创实现，内核里不再保留这两份第三方源码。本轮把两套核心按现代语义补齐，同时保持核心层不依赖内核服务、宿主测试直接拿普通文件当块设备。
 
-- **SkyExt4**（`kernel/modules/common/fs/skyext4/`、`kernel/include/fs/skyext4*.h`）：原始 inode 与块组、超级块和组描述符（32/64 位）、块位图/inode 位图分配、depth 0/1 extent 读写、经典直接/间接块只读与释放、线性目录和 dx root/leaf 扫描、递归建目录、`O_CREAT`/`O_EXCL`/`O_TRUNC`/`O_APPEND` 写路径、inode/位图/组描述符/超级块写回，挂载时清理 `INCOMPAT_RECOVER` 并把状态置为 1。`skyext4_format()` 提供宿主测试用的原创格式化器；`ext4_api.cpp` 负责内核挂载、`HMapS_MP` 注册 `FS_EXT4` 和对外符号。
-- **SkyFAT**（`kernel/modules/common/fs/skyfat/`、`kernel/include/fs/skyfat*.h`）：FAT12/16/32 BPB 解析、FAT 表项读写并同步所有副本、簇链分配/释放与清零、8.3 短名与 VFAT 长名读取、大小写不敏感查找、目录遍历、递归建目录、文件创建/截断/追加/读写/定位/关闭，以及 `skyfat_format()`。`fat_api.cpp` 向 VFS 注册 `FS_FATFS`，`fs_fatfs.cpp` 从占位桩改成真正的可挂载实现。
+- **SkyExt4**（`kernel/modules/common/fs/skyext4/`、`kernel/include/fs/skyext4*.h`）：超级块与块组描述符按 32/64 位字段解析，格式化器写 64 字节组描述符和完整功能位，支持多块组及每组备份。extent 树做到深度 2，连续写合并 extent，测试里 300 个连续块只占 300 个数据块，1361 个不连续 extent 形成 8 个叶块加 1 个索引块；经典直接/间接块仍可读和释放。新增 `skyext4_stat`、`truncate`、`unlink`、`rmdir`、`rename`、`link`、`symlink`、`readlink`、`chmod`、`chown`、`utimens`、`set_clock`，支持稀疏写和洞读、64 位时间戳、硬链接、快慢符号链接和内联目录操作；`skyext4_stats` 和 `ext4_mount_point_stats` 增加 `desc_size`、三个功能位字段和只读状态。`ext4_api.cpp` 挂载前注入 `RTC::ToUnixTime()` 时钟，所有新操作走 `SkyFsLock` 并转成负 errno 返回。当前没有实现 `metadata_csum`，也不做日志重放；校验镜像时用 `mkfs.ext4 -O ^metadata_csum`。
+- **SkyFAT**（`kernel/modules/common/fs/skyfat/`、`kernel/include/fs/skyfat*.h`）：在原来的 FAT12/16/32 BPB、簇链和基础读写上补齐 VFAT 长名写入、UTF-8 与 UTF-16LE 双向转换（含代理对和最多 20 个 LFN 槽位）、LFN 校验和与序号、精确 8.3 名称的 NT 大小写标志、`PREFIX~N.EXT` 唯一短名别名和跨簇目录槽位分配。新增 `skyfat_stat`、`statfs`、`truncate`、`unlink`、`rmdir`、`rename`、`set_attr`、`utime`、`check`，文件支持越过末尾定位、稀疏写补零、任意截断、只读属性拦截、DOS 时间戳与 Unix 秒互转；`rename` 支持跨目录移动、覆盖目标文件或空目录、更新 `..` 和阻断目录移入自身子树。FAT32 格式化写备份引导扇区（第 6 扇区）、FSInfo（第 1 扇区）和备份 FSInfo（第 7 扇区），分配和释放同步空闲计数与下一空闲提示；`skyfat_format` 在根目录写与引导扇区一致的卷标项，遍历时隐藏卷标项，根目录直属目录的 `..` 簇号写 0。`skyfat_check` 检查链交叉/循环、孤儿簇、坏簇、大小越界、空闲计数和 FSInfo 并支持修复。`fat_api.cpp` 为全部新 API 加了 `fatfs_*` 锁封装和 RTC 时钟注入；当前名称上限 255 个 UTF-8 字节，`SKY_FAT_CHK_LFN` 位预留但检查器暂未使用。
 
-多核下的挂载与文件读写改用 `SkyFsLock`（`kernel/include/fs/skyfslock.h`）：记录持有线程、递归深度与关中断标志，争用时先开中断再做调度让步。早期版本直接用裸自旋锁，QEMU 里出现过 `STALL WATCHDOG` 和 `Yield under spinlock`；换成这套锁之后，`qemu_smoke.sh --wait 120 --disk disk.img` 以 249 个内核导出全绿通过。
+多核下的挂载与文件读写继续使用 `SkyFsLock`（`kernel/include/fs/skyfslock.h`）：记录持有线程、递归深度与关中断标志，争用时先开中断再做调度让步。早期版本直接用裸自旋锁，QEMU 里出现过 `STALL WATCHDOG` 和 `Yield under spinlock`；换成这套锁之后，`qemu_smoke.sh --wait 180 --disk disk.img` 以 249 个内核导出全绿通过。
 
-宿主测试新增 `tests/fs/ext4_test.cpp`（2048 个 4 KiB 块的临时卷上建卷、递归建目录、写 70000 字节跨 extent 文件、追加、截断、180 个目录项撑满目录块、卸载重挂后核对数据与空闲块统计）和 `tests/fs/fat_test.cpp`（FAT12 4096 扇区、FAT16 10000 扇区、FAT32 70000 扇区三套卷的格式化、递归建目录、5000 字节写读、大小写不敏感查找、追加/截断、30 个目录项与卸载重挂）：输出 `SKYEXT4 HOST TEST PASS`、`SKYFAT HOST TEST PASS`。另用 `tests/fs/ext4_image_check.cpp` 在真实 `disk.img` 副本上做过挂载、读文件、写文件的宿主冒烟。CI 的 `host-suites` 作业新增 `make -B skyfs && ./bin/skyext4_test && ./bin/skyfat_test`，`kernel-build` 作业原有的全量构建、模块门禁和 QEMU 冒烟照旧覆盖新核心。
+扩展后的宿主测试在 `tests/fs/ext4_test.cpp` 和 `tests/fs/fat_test.cpp`：前者包含 2048 块与 33000 块两种临时卷、深度 2 extent 树、双块组、稀疏写、截断回收、权限/属主/时间戳、硬链接、符号链接和重命名；后者对三种 FAT 卷各跑现代路径，覆盖 UTF-8 长名、emoji 代理对、短名别名冲突、只读属性、时间戳、文件与目录重命名、跨簇长目录、重挂载持久化、FSInfo/备份引导同步、损坏注入修复和只读挂载，共输出 `SKYEXT4 HOST TEST PASS`、`SKYFAT HOST TEST PASS`。另用 `e2fsck -fn` 和 `fsck.vfat -n -v` 从外部校验格式化器生成的三类 FAT 镜像和 SkyExt4 镜像，退出码均为 0；`tests/fs/ext4_image_check.cpp` 还在真实 `disk.img` 副本上做过挂载、读文件、写文件冒烟。CI 的 `host-suites` 作业运行 `make -B skyfs && ./bin/skyext4_test && ./bin/skyfat_test`，`kernel-build` 作业的全量构建、模块门禁和 QEMU 冒烟覆盖内核侧改动。
 
 ### 16.9 本轮验收摘要
 
 - 桌面门禁：`desktop_features_smoke.ps1 -RequireNotepadMarkers -WaitSeconds 90 -ActionWaitSeconds 25` 通过，0 warning；K0、A1-A5、B1-B11、D1-D7、F1-F4、C1-C4、E1-E8 全部覆盖，日志与截图已刷新。
-- 文件系统：`SKYEXT4 HOST TEST PASS`、`SKYFAT HOST TEST PASS`、`modules-check` 全 OK、内核与 ISO 构建通过、`qemu-smoke: PASS`（249 kernel exports）。
+- 文件系统：`SKYEXT4 HOST TEST PASS`、`SKYFAT HOST TEST PASS`；`e2fsck -fn` 与三份 FAT 镜像的 `fsck.vfat -n -v` 退出码 0；`make kernel -j4`、用户库与程序盘、`SkylineSystem-x86_64.iso` 构建通过；`modules-check` 全 `[OK]`；`qemu-smoke: PASS`（43/44 个启动模块就绪、249 个内核导出）。
 - SPDX/REUSE：`tools/bin/check_spdx` 报 1495/1495 文件全覆盖，PASS。
-- 构建门禁：`sky_style.cpp` 编入 desktop，`desktop.lua` 与 `theme_windows.lua` 都设置对话框皮肤；文档仓库同步更新桌面、Lua 主题和文件系统三份说明。
+- 构建门禁：`sky_style.cpp` 编入 desktop，`desktop.lua` 与 `theme_windows.lua` 都设置对话框皮肤；文档仓库同步更新桌面、Lua 主题和文件系统说明，并补全 SkyExt4/SkyFAT 现代语义、外部校验结果与已知边界。
 
 ## 17. 列表窗口的搜索框与滚动条（2026-12）
 

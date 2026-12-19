@@ -29,7 +29,7 @@
 | [smp.md](./smp.md) | AP 拉起、per-CPU 数据段、GS 基址、XSave、SMAP/SMEP | `kernel/modules/x86_64/smp/smp.cpp` |
 | [syscall.md](./syscall.md) | 非 POSIX 系统调用 ABI 参考（基础编号 0-16，固定契约 0..31 加保留调试槽 32） | `kernel/include/arch/x86_64/schedule/syscalln.h` |
 | [gui.md](./gui.md) | CPU 并行软件合成器（N-1 个工作线程）、窗口图层、光标图层、SDF 圆角与阴影、已知缺陷 | `programs/desktop/` |
-| [filesystems.md](./filesystems.md) | VFS / SAF / 原创 SkyExt4（ext4）/ 原创 SkyFAT（FAT12/16/32）、挂载点读写锁、per-CPU 文件缓存 | `kernel/modules/common/fs/` |
+| [filesystems.md](./filesystems.md) | VFS / SAF / 原创 SkyExt4（ext4，深度 2 extent、多块组、稀疏文件、链接与目录操作）/ 原创 SkyFAT（FAT12/16/32，VFAT 长名读写、UTF-8 与 UTF-16LE 转换、目录/重命名/截断、FSInfo、时间戳与一致性检查）、挂载点读写锁、per-CPU 文件缓存 | `kernel/modules/common/fs/` |
 | [network.md](./network.md) | e1000 82574L 驱动与 lwIP 移植（DHCP/ping/多核发送/统计）、移植修复历史与已知边界 | `kernel/modules/common/drivers/net/`、`kernel/include/lwip/` |
 | [dpdk-lite.md](./dpdk-lite.md) | DPDK-lite 数据面设计（轮询、零拷贝、offload、多队列）与零拷贝审计 | 同上 |
 | [fc-semantics.md](./fc-semantics.md) | 文件缓存语义审计（回写、脏页、fsync、OOM、权限） | `kernel/modules/common/fs/fc*.cpp` |
