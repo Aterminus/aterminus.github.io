@@ -34,7 +34,7 @@ UI/串口标记 overwrite。
 | `/mp/themes.index` | `显示名|/mp/路径` 行；Aurora / Ember / Mint / macOS / Windows |
 | `/mp/theme_aurora.lua` | 脚本自绘壁纸（0x102040→0x7A2F6E + 极光带/星点）+ `sky.set_window_style{...}` |
 | `/mp/theme_ember.lua` | 0x2A0F14→0x9C3B2E + 余烬/火星，radius=6 |
-| `/mp/theme_mint.lua` | 0x0F2A24→0x2E7A5E + 棋盘/叶脉，radius=18 |
+| `/mp/theme_Mint.lua` | 0x0F2A24→0x2E7A5E + 棋盘/叶脉，radius=18 |
 | `/mp/theme_macos.lua` | 0x141B33→0x4A2A5C + 柔光/山脊，`sky.set_desktop_policy{shell="macos"}`，radius=12 |
 | `/mp/theme_windows.lua` | 0x0B2A5E→0x2D7BD0 + Fluent 花瓣，`sky.set_desktop_policy{shell="windows"}`，radius=12 |
 | `/mp/files.index` | Notepad Open 列表：`desktop.lua` / 3 个原有主题 / `notes.txt` / macOS 与 Windows 主题 |
@@ -138,7 +138,7 @@ desktop 在每帧轮询所有 WM client 的 `CMD_SEQ`；收到 `LOAD_LUA` 后：
 #    串口应出现 [installer] Install complete: 8/8 files ...，
 #    以及 [desktop] theme: load path=/mp/theme_aurora.lua rc=0 ...
 # 3) Settings：Ctrl+Alt+S，Home/Down×2/Enter 选 Mint
-#    串口应出现 [desktop] theme: load path=/mp/theme_mint.lua rc=0 radius=18
+#    串口应出现 [desktop] theme: load path=/mp/theme_Mint.lua rc=0 radius=18
 # 4) 外壳策略：Home/Down×3/Enter 选 macOS，Home/Down×4/Enter 选 Windows，再切回 Mint
 #    串口应出现 [desktop] policy: shell=macos ... / shell=windows ...
 # 5) Notepad：Ctrl+Alt+N，Ctrl+O，Down/Enter；再 Ctrl+W，Esc
@@ -330,7 +330,7 @@ dos/{hello.com,filedemo.com}     (存在时)
 
 1. 旧资源（保持门禁兼容）：
    `/mp/themes.index`、`theme_aurora.lua`、`theme_ember.lua`、
-   `theme_mint.lua`、`files.index`、`notes.txt`，打印
+   `theme_Mint.lua`、`files.index`、`notes.txt`，打印
    `[installer] Install complete: 6/6 files (...)`；
 2. 读 `/mp/os.pkg`：校验 magic/version/entry_count，先扫描 block 表统计
    raw 总量并回到 header 后，输出
@@ -1192,3 +1192,39 @@ Notepad 以前只能显示一屏文本，向下翻页要靠移动光标把内容
 - 文件系统：`SKYEXT4 HOST TEST PASS`、`SKYFAT HOST TEST PASS`、`modules-check` 全 OK、内核与 ISO 构建通过、`qemu-smoke: PASS`（249 kernel exports）。
 - SPDX/REUSE：`tools/bin/check_spdx` 报 1495/1495 文件全覆盖，PASS。
 - 构建门禁：`sky_style.cpp` 编入 desktop，`desktop.lua` 与 `theme_windows.lua` 都设置对话框皮肤；文档仓库同步更新桌面、Lua 主题和文件系统三份说明。
+
+## 17. 列表窗口的搜索框与滚动条（2026-12）
+
+上一轮把 `Open File` 对话框换成了 Win11 浅色皮肤并支持鼠标，这一轮把同样的交互补到 Settings、Explorer 和 WM 的 `Open File` 列表上：每个列表窗口现在都有圆角搜索框、实时过滤、清空按钮和右侧滚动条，键盘和鼠标都能用。三处实现各自独立，没有把文件系统或窗口逻辑抽成共享库，原因是 Settings 是单进程主题列表、Explorer 是目录视图、`Open File` 是 WM 顶层对话框，三者的重绘和事件循环边界不同；共用一套代码反而要多绕一层窗口协议。
+
+### 17.1 Settings 主题列表
+
+- 布局：`SetLayout` 和 `set_layout()` 在标题、当前主题行下面插入 32 像素高的搜索框，列表区域在搜索框和底部快捷键提示之间。窗口默认高度从 430 收到 360，这样默认的 5 个主题一屏放 4 行，第 5 行自然溢出并显示滚动条；原先 430 高时 5 行刚好塞满，滚动条永远不出现，反而看不出滚动条是否工作。
+- 搜索：`g_query[40]` 保存查询串，`g_filt[]` 保存过滤后的原始主题下标，`set_filter_rebuild()` 按主题名和 Lua 路径做大小写不敏感子串匹配。列表标题在有查询时显示 `Themes (1 / 5)` 这类计数，没有匹配时显示 `(no matching themes)`。
+- 键盘：可打印字符追加到查询，Backspace 和 Delete 删字符或清空；`Esc` 在查询非空时先清查询，再按一次才退出 Settings；上下、翻页、Home/End 按过滤后的下标移动；Enter 仍用原始主题下标应用主题。查询为空且没有处于输入状态时，`r`、`i`、`l` 继续保留原来的“重载桌面脚本 / 拉起安装器 / 重载列表”快捷键。带 Ctrl 或 Alt 的按键不进搜索框，避免 `Ctrl+Alt+S` 这类桌面热键漏成字母 `s`。
+- 鼠标：点击搜索框进入输入状态；点右侧 `x` 清空查询；按住滚动条滑块拖动、点击轨道翻页；单击行选中，700 毫秒内双击同一行等同于 Enter 应用主题；滚轮一次滚 3 行。滚动和搜索变化会置整页重绘，普通选行仍可以走局部重绘。
+- 日志：搜索写 `[settings] search query=... matches=N/M`，滚动写 `[settings] scroll row=... max=... count=... rows=...`，鼠标点击/双击写 `[settings] mouse click ...` / `[settings] mouse open ...`，门禁只读串口就能确认过滤和滚动真的发生了。
+
+### 17.2 Explorer 目录列表
+
+- 视图映射：新增 `g_view[]`、`g_viewCount` 和 `exp_rebuild_view()`。`g_entries[]` 仍然保存目录的原始条目，绘制、命中测试、键盘选择和进入目录预览都先拿视图下标，再经 `exp_view_orig()` 回到原始条目。这样过滤后按回车不会打开错误文件，返回上级、重载、预览都保持原来的语义。
+- 搜索与布局：`ExpLayout` 在路径栏和列表之间加 32 像素搜索框，路径栏、标题栏和页脚位置相应下移；标题右侧在有查询时显示 `7 / 27 items`。搜索框用深色圆角填充、放大镜图标、查询串光标和右侧 `x` 清空按钮，颜色跟当前 Mint 主题的深色面板走。
+- 按键：查询为空时 `Backspace`/`Left` 返回上级、`R` 重载、`Esc` 退出这些原有快捷键不变；输入查询字符后 Backspace 先删查询字符，Esc 先清查询再退出，上下/Home/End/翻页按过滤结果移动，Enter 打开当前过滤条目。带 Ctrl/Alt 的按键同样不进查询。
+- 滚动：滚动条几何由 `exp_scrollbar_geom()` 计算，只有过滤后条目数超过可见行数时才画；拖动走 `exp_drag_scroll()`，滚轮一次 3 行；日志为 `[explorer] search query=... matches=N/M cwd=...` 和 `[explorer] scroll row=... max=... count=... rows=... cwd=...`。鼠标双击的上一次点击下标也改为视图下标，日志里的 `idx` 和 `name` 则输出原始条目，方便对照 `/mp` 真实文件。
+
+### 17.3 WM `Open File` 对话框
+
+- `DLG_MAX_ROWS` 从 8 改成 6，列表最多显示 6 行；`DLG_SEARCH_H=32`、`DLG_SEARCH_GAP=10` 的搜索框放在标题栏和列表标题之间，现有 8 项（7 个文件加 `Cancel`）在一屏放不下，右侧始终有滚动条。搜索框配色沿用 Win11 浅色对话框皮肤：白底、灰色圆角边框、放大镜图标、右侧 `x` 清空按钮，聚焦或有查询时边框改用强调蓝。
+- 过滤映射：`filter[]` 保存每个视图行对应的原始条目下标，`dlg_rebuild_filter()` 按条目显示名做大小写不敏感匹配；列表绘制、滚动、选中和鼠标命中都走 `filter_count` 与视图下标。`dlg_result_for_view()` 在关闭时把视图下标换回原始条目下标再回传给 Notepad，因此过滤后按 Enter 打开的一定是对应文件，不会把过滤序号当文件序号。
+- 按键：可打印字符追加到 `query[48]`，Backspace/Delete 编辑，Esc 有查询时先清查询、再按一次才关闭对话框；上下/Home/End/Enter 与原先一致。带 Ctrl/Alt 的按键不进搜索框，避免 `Ctrl+O`、`Ctrl+W` 这类组合键污染查询。鼠标点清空按钮、点行、拖动滚动条和滚轮滚动都在 `dlg_press`/`dlg_release` 里处理。
+- 日志：每次查询变化写 `[wm] dialog: search owner=Notepad query=... matches=5/8`；清空后写 `query=(empty) matches=8/8`，门禁据此区分“清搜索”和“关对话框”。
+
+### 17.4 门禁与截图证据
+
+`res/scripts/test/desktop_features_smoke.ps1` 在原有 Settings/Notepad/Explorer 流程上补了三条新路径：
+
+- Settings：发 `Ctrl+Alt+S` 聚焦后输入 `aurora`，等串口出现 `[settings] search query=aurora matches=1/5`，截 `desktop_features_settings_search.ppm`，再发 Esc 清查询；新增断言 B12、B13 检查过滤日志和过滤前后帧差。
+- `Open File`：打开对话框后输入 `theme`，等 `[wm] dialog: search owner=Notepad query=theme matches=5/8`，截 `desktop_features_notepad_open_search.ppm`；再发 Esc 等 `query=(empty) matches=8/8` 确认对话框没被关掉，然后才按 Down/Enter 打开第二项；新增断言 D2b、D2c、D2d。
+- Explorer：发 `Ctrl+Alt+E` 等 `[explorer] readdir path=/mp` 完成，截 `desktop_features_explorer.ppm`（27 项，右侧滚动条可见，当前 Mint 主题面板）；输入 `theme` 后等日志过滤为 7/27，截 `desktop_features_explorer_search.ppm`；发 Esc 等查询变回 `(empty) matches=27/27`，这次先不退出窗口，避免门禁把时间耗在收尾上；新增断言 F1-F4。
+
+最后一次本地门禁输出 `DESKTOP FEATURES: PASS (0 warning(s))`；`desktop_features_settings.ppm` 里 5 个主题显示 4 行、右侧有滚动条，`desktop_features_notepad_open.ppm` 里 Win11 对话框右侧有滚动条，`desktop_features_explorer.ppm` 里 27 个条目带滚动条，`desktop_features_explorer_search.ppm` 里查询 `theme` 后标题显示 `7 / 27 items [syscall]`。串口里同时能看到 `[settings] search query=aurora matches=1/5`、`[wm] dialog: search owner=Notepad query=theme matches=5/8` 和 `[explorer] search query=theme matches=7/27`。内核侧改动通过 `qemu-smoke: PASS`（249 个内核导出），许可证说明见 `license.md`。
