@@ -973,7 +973,7 @@ B-2/B-3 后，两次运行的 `legacy − strict` 都是 +0.0 ms —— 三种�
 破坏 A/B 等 bias），结论是：A/B 的相对方向仍有效，绝对值以 15.4 的
 修正探针重采值为准。
 
-## 16. 桌面外壳策略分离与 WM 真实对话框（2026-12）
+## 16. 桌面外壳策略分离、Win11 对话框与 Notepad 滚动（2026-12）
 
 这一章记录两件事：外壳机制与策略拆开，Lua 可以把桌面在 Windows 形态和 macOS 形态
 之间切换；Notepad 的 Open/Close 对话框不再画在自己的画布里，而是由 WM 创建真正的
@@ -1132,3 +1132,63 @@ A1-A5、B1-B11、D1-D7、F1-F4、C1-C4、E1-E8。证据在 `desktop_features_ser
 持锁被抢占/TLB ACK 记账窗口，不能归到本轮桌面改动，但说明这个内核问题仍可能偶发，
 后续若再出现应优先保留串口现场并按 `kernel/src/arch/x86_64/vmm/vmm.cpp` 的
 `WaitAcks()`/`CleanPM()` 调用链复查。
+
+### 16.6 Win11/Fluent 对话框样式与鼠标交互
+
+旧的对话框沿用桌面深色窗口 chrome，只能键盘选。现在 `sky_style.{h,cpp}` 增加一份独立的 `SkyDialogStyle`（默认半径 10、标题栏 `#F3F3F3`、内容区 `#FFFFFF`、描边 `#D4D4D4`、强调色 `#0067C0`、选中底 `#E5F1FB`、阴影 55%），`loader.cpp` 新增 `SkyPaintDialogChromeState`，WM 的 `dlg_paint()` 统一按这份皮肤绘制：
+
+- 标题栏和按钮区是浅灰底，列表内容区是纯白底；标题栏下面有一条细分隔线；外框为 1 像素描边加 10 像素圆角，背后仍有软阴影。
+- 右上角关闭按钮在常态下画深色叉号，悬停时底色变 `#C42B1C`、叉号变白，按下时底色变 `#B3261A`。
+- 列表对话框（`Open File`）的每一行有 34 像素行高，选中行铺浅蓝底并在左侧画一条蓝色强调边条；鼠标悬停行铺 `#F0F0F0`；列表超过 8 行时可滚动，右侧有滚动条。
+- 分支对话框（`Close Document`）在标题栏下方的按钮区排 3 个胶囊按钮，最多 144 像素宽、间距 8 像素、右对齐。主按钮（Save and Close）用强调色填充、白字；其余按钮用浅色面板底、深色字；鼠标悬停时变浅灰，按下有按压反馈。
+
+鼠标路径不再是“只认点击文本”的硬编码：
+
+- 按下时用 `dlg_btn_geom()` / `dlg_item_at()` / `dlg_close_hit()` 判断落在哪个控件，记录 `pressHit` 与按下控件；
+- 松开时只在同一个控件内抬起才触发关闭，拖出控件外松开取消点击；
+- 标题栏按住可拖动，`dlg_move_to()` 把窗口夹在当前策略的工作区内；
+- 点击对话框外部会被吞掉，不会穿透到后面的 Notepad 或桌面；
+- 列表既支持鼠标悬停高亮，也支持点击选中；上下键和滚轮都能改当前项。
+
+串口仍保留完整轨迹，方便无头门禁核对：
+
+```text
+[wm] dialog: open owner=Notepad kind=list items=8 title=Open File
+[wm] dialog: close owner=Notepad result=1 reason=enter
+[wm] dialog: open owner=Notepad kind=choice items=3 title=Close Document
+[wm] dialog: close owner=Notepad result=-1 reason=esc
+```
+
+Lua 可以用 `sky.set_dialog_style{...}` 改这套皮肤的圆角、颜色和阴影，用 `sky.get_dialog_style()` 回读；字段表见 `lua-desktop.md` 第 3.7 节。注意脚本只能改视觉参数，对话框的尺寸、按钮布局和命中矩形保持固定，避免皮肤变化把编辑区和输入路径带偏。重载主题时会先 `SkyDialogStyleReset()` 再执行脚本，因此没写这组接口的旧主题自动回到默认浅色 Win11 皮肤。
+
+实测截图证据：`desktop_features_notepad_open.ppm` 是 Win11 浅色 `Open File` 列表，选中行为 `desktop.lua`；`desktop_features_notepad_close.ppm` 是 `Close Document` 分支对话框，三个按钮 `Save and Close` / `Discard and Close` / `Cancel` 均显示且首个按钮为强调色；`gate_ui_run.log` 显示整轮门禁 PASS、0 warning。
+
+### 16.7 Notepad 内容区垂直滚动
+
+Notepad 以前只能显示一屏文本，向下翻页要靠移动光标把内容顶上去，没有滚动条，也看不到当前位置。这一轮把内容区改成真正的视口模型：
+
+- `g_scrollRow` 记录当前视口顶部对应的文档行号，`g_viewRows` 由内容区高度减去底部状态条后按行高算出，`note_max_scroll()` 返回最大滚动行，`note_clamp_scroll()` 夹住上下界。
+- 绘制只遍历 `g_scrollRow .. g_scrollRow + g_viewRows - 1` 的文档行，底部状态条固定在内容区最下方，不随文本滚动；文本超过一屏时右侧出现细滚动条，滑块高度按“可见行数 / 总行数”计算，位置按 `scrollRow / maxScroll` 映射。
+- 光标移出视口时 `note_ensure_cursor_visible()` 自动把视口带过去；`PageUp`/`PageDown` 一次翻一屏，`Ctrl+Home`/`Ctrl+End` 跳到文首/文末，文件重新打开时 `scrollRow` 归零。
+- 鼠标事件从协议页 `[16..20]` 读取：滚轮一次滚 3 行，按住右侧滚动条滑块或轨道可拖动定位；拖动与滚轮都走同一个 `scroll_set()`，并立即触发整页重绘。
+- 任何滚动都会写一行串口日志：`[notepad] scroll row=N max=M lines=K view=V`，门禁据此判断视口确实动了。滚动整页重绘只发生在滚动事件上；普通打字仍走原来的脏行带局部重绘。
+
+实测截图证据：`desktop_features_notepad_opened.ppm` 中 Notepad 打开了 1588 字节的 `theme_aurora.lua`，右侧出现细滚动条，底部状态条显示 `Opened: /mp/theme_aurora.lua`；串口里能看到打开日志 `[notepad] opened path=/mp/theme_aurora.lua bytes=1588`。
+
+### 16.8 文件系统重写：SkyExt4 与 SkyFAT
+
+原先的 `lwext4` 与 `fatfs` 目录整体删除，替换成原创实现，内核里不再保留这两份第三方源码：
+
+- **SkyExt4**（`kernel/modules/common/fs/skyext4/`、`kernel/include/fs/skyext4*.h`）：原始 inode 与块组、超级块和组描述符（32/64 位）、块位图/inode 位图分配、depth 0/1 extent 读写、经典直接/间接块只读与释放、线性目录和 dx root/leaf 扫描、递归建目录、`O_CREAT`/`O_EXCL`/`O_TRUNC`/`O_APPEND` 写路径、inode/位图/组描述符/超级块写回，挂载时清理 `INCOMPAT_RECOVER` 并把状态置为 1。`skyext4_format()` 提供宿主测试用的原创格式化器；`ext4_api.cpp` 负责内核挂载、`HMapS_MP` 注册 `FS_EXT4` 和对外符号。
+- **SkyFAT**（`kernel/modules/common/fs/skyfat/`、`kernel/include/fs/skyfat*.h`）：FAT12/16/32 BPB 解析、FAT 表项读写并同步所有副本、簇链分配/释放与清零、8.3 短名与 VFAT 长名读取、大小写不敏感查找、目录遍历、递归建目录、文件创建/截断/追加/读写/定位/关闭，以及 `skyfat_format()`。`fat_api.cpp` 向 VFS 注册 `FS_FATFS`，`fs_fatfs.cpp` 从占位桩改成真正的可挂载实现。
+
+多核下的挂载与文件读写改用 `SkyFsLock`（`kernel/include/fs/skyfslock.h`）：记录持有线程、递归深度与关中断标志，争用时先开中断再做调度让步。早期版本直接用裸自旋锁，QEMU 里出现过 `STALL WATCHDOG` 和 `Yield under spinlock`；换成这套锁之后，`qemu_smoke.sh --wait 120 --disk disk.img` 以 249 个内核导出全绿通过。
+
+宿主测试新增 `tests/fs/ext4_test.cpp`（2048 个 4 KiB 块的临时卷上建卷、递归建目录、写 70000 字节跨 extent 文件、追加、截断、180 个目录项撑满目录块、卸载重挂后核对数据与空闲块统计）和 `tests/fs/fat_test.cpp`（FAT12 4096 扇区、FAT16 10000 扇区、FAT32 70000 扇区三套卷的格式化、递归建目录、5000 字节写读、大小写不敏感查找、追加/截断、30 个目录项与卸载重挂）：输出 `SKYEXT4 HOST TEST PASS`、`SKYFAT HOST TEST PASS`。另用 `tests/fs/ext4_image_check.cpp` 在真实 `disk.img` 副本上做过挂载、读文件、写文件的宿主冒烟。CI 的 `host-suites` 作业新增 `make -B skyfs && ./bin/skyext4_test && ./bin/skyfat_test`，`kernel-build` 作业原有的全量构建、模块门禁和 QEMU 冒烟照旧覆盖新核心。
+
+### 16.9 本轮验收摘要
+
+- 桌面门禁：`desktop_features_smoke.ps1 -RequireNotepadMarkers -WaitSeconds 90 -ActionWaitSeconds 25` 通过，0 warning；K0、A1-A5、B1-B11、D1-D7、F1-F4、C1-C4、E1-E8 全部覆盖，日志与截图已刷新。
+- 文件系统：`SKYEXT4 HOST TEST PASS`、`SKYFAT HOST TEST PASS`、`modules-check` 全 OK、内核与 ISO 构建通过、`qemu-smoke: PASS`（249 kernel exports）。
+- SPDX/REUSE：`tools/bin/check_spdx` 报 1495/1495 文件全覆盖，PASS。
+- 构建门禁：`sky_style.cpp` 编入 desktop，`desktop.lua` 与 `theme_windows.lua` 都设置对话框皮肤；文档仓库同步更新桌面、Lua 主题和文件系统三份说明。

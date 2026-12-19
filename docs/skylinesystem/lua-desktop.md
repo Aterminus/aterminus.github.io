@@ -207,6 +207,53 @@ table 写法的可选覆盖字段：`bar_position`（`"top"` / `"bottom"`）、`
 
 无头门禁直接用这行日志与 `[desktop] theme: load path=/mp/theme_macos.lua` 判断切换是否生效。
 
+### 3.7 对话框皮肤：`sky.set_dialog_style{ ... }` / `sky.get_dialog_style()`
+
+WM 的 `Open File`、`Close Document` 对话框使用一套独立的 Win11/Fluent 浅色皮肤，和普通窗口的 `sky.set_window_style` 分开。每次执行主题脚本时，`SkyStyleReset()` 会先把窗口皮肤和对话框皮肤都恢复成默认值，脚本再按需覆盖；所以旧主题不写这一段也能直接得到浅色 Mica 标题栏、纯白面板和蓝色强调按钮。
+
+`sky.set_dialog_style` 只接受 table，可改字段如下：
+
+| 字段 | 默认值 | 作用 |
+|---|---|---|
+| `corner_radius`（或 `radius`） | `10` | 对话框外圆角，范围 0..20 |
+| `title_color` | `0xF3F3F3` | 标题栏与按钮区底色 |
+| `panel_color` | `0xFFFFFF` | 列表内容区底色 |
+| `border_color` | `0xD4D4D4` | 1 像素外描边 |
+| `separator_color` | `0xE5E5E5` | 标题栏下方分隔线 |
+| `text_color` | `0x1B1B1B` | 主文字 |
+| `muted_color` | `0x616161` | 次要提示文字 |
+| `accent_color` | `0x0067C0` | 强调色，选择按钮填充与列表选中边条 |
+| `hover_color` | `0xF0F0F0` | 列表悬停底色 |
+| `selected_color` | `0xE5F1FB` | 列表选中底色 |
+| `close_hover_color` | `0xC42B1C` | 关闭按钮悬停底色 |
+| `close_press_color` | `0xB3261A` | 关闭按钮按下底色 |
+| `close_color` | `0x1B1B1B` | 关闭叉号常态颜色 |
+| `close_hover_text_color` | `0xFFFFFF` | 关闭叉号悬停颜色 |
+| `shadow_alpha` | `55` | 阴影强度百分比，范围 0..100 |
+
+颜色只写低 24 位 `0xRRGGBB`，透明度由绘制路径补齐。`sky.get_dialog_style()` 回读同一组字段（圆角键名固定为 `corner_radius`）。主题重载时串口会打印一行实际生效值：
+
+```text
+[desktop] dialog_style: radius=10 title=0xF3F3F3 panel=0xFFFFFF border=0xD4D4D4 accent=0x0067C0 selected=0xE5F1FB shadow=55
+```
+
+`programs/desktop/desktop.lua` 和 Installer 的 `theme_windows.lua` 都显式设置这套浅色 Mica 配色；想换成深色对话框，只需在主题脚本里补一段：
+
+```lua
+sky.set_dialog_style{
+    radius = 12,
+    title_color = 0x202020,
+    panel_color = 0x1C1C1C,
+    border_color = 0x3A3A3A,
+    text_color = 0xF2F2F2,
+    muted_color = 0xB0B0B0,
+    accent_color = 0x60CDFF,
+    selected_color = 0x2A4A66,
+}
+```
+
+对话框几何、协议页和命中区域不归脚本管；脚本只能改颜色、圆角与阴影。Win11 浅色皮肤的按钮布局和鼠标交互见 `desktop-features.md` 第 16 章。
+
 ## 4. 修改与验证
 
 1. 修改 `programs/desktop/desktop.lua`（或镜像里的 `/mp/desktop.lua`）；
