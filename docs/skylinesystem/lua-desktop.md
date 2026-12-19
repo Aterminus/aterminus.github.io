@@ -16,6 +16,7 @@
 | 沙箱开库 | `lib/luajit/sky/lib_init_sky.c` | Skyline 专用 `luaL_openlibs`：只开 base（coroutine 已并入）/table/string/math/bit/debug。上游那份会无条件拉进 io/os/package/jit，而 `luajit.so` 根本没编这四个库 |
 | 宿主胶水 | `programs/desktop/lua_glue.cpp` | 创建 `lua_State`、注册 `sky.*`（含 wallpaper framebuffer 绘制原语）、加载脚本、错误回退、串口日志 |
 | 运行期窗口主题 | `programs/desktop/sky_style.{h,cpp}` | 窗口 chrome 颜色/圆角/阴影；默认值来自 `lib/include/graphic/winstyle.h`。壁纸不在此配置 |
+| 桌面外壳策略 | `programs/desktop/sky_policy.{h,cpp}` | 外壳形态（Windows/macOS）、主栏与程序坞几何、窗口控制键位置与样式、强调色；机制层只读这些数值，不关心当前形态 |
 | 壁纸缓冲 | `programs/desktop/main.cpp` 的 `wallBuf` | `SkyLuaInit(wallBuf, w, h)` 把该 framebuffer 暴露给脚本绘制；之后作为合成器 layer 0 |
 | 默认脚本 | `programs/desktop/desktop.lua` | 构建时 `e2cp` 到用户盘 `/mp/desktop.lua`；缺失时用 `lua_glue.cpp` 内嵌兜底脚本 |
 | 用户态 libc 补充 | `lib/stdc/` | Lua 需要的标准 C API（setjmp/longjmp、locale、time、math、stdio、string 等），宿主测试见 `tests/stdc/` |
@@ -62,15 +63,17 @@ desktop main()
   → framebuffer / wallpaper buffer 分配
   → SkyLuaInit(wallBuf, scrW, scrH)
        SkyStyleReset()                       // 编译期默认窗口视觉
+       SkyPolicyReset()                      // 默认外壳策略：Windows 任务栏 + 右侧字符控制键
        把 wallBuf 清成黑场，并作为预置变量 `wallpaper`（= `sky.wallpaper`）的绘制目标
        luaL_newstate + luaL_openlibs（受限库）；建立 `wallpaper` FrameBuffer 变量（addr/宽高/pitch/绘制方法）
        尝试 luaL_loadfile("/mp/desktop.lua")，失败 → 内嵌脚本
        执行脚本：
          · 通过 `wallpaper` 变量绘制壁纸（任意内容；C++ 不做渐变解析）
          · sky.set_window_style{...} 设置窗口 chrome
-       串口打印 source / 窗口样式 / 壁纸回读样本
+         · sky.set_desktop_policy{...} 设置外壳形态（可选）
+       串口打印 source / 窗口样式 / 外壳策略 / 壁纸回读样本
   → 壁纸缓冲作为合成器背景层
-  → 创建 console 与其它窗口，chrome 使用运行期 theme 绘制
+  → 创建任务栏或 macOS 顶栏 + 程序坞，console 与其它窗口 chrome 使用运行期 theme 与策略绘制
 ```
 
 脚本错误（语法/运行时）只回退默认主题并通过串口报告，不阻断桌面启动。
@@ -156,28 +159,82 @@ end
 - `get_style()` 返回当前窗口样式 table，便于脚本自检；
 - `sky.log(msg)` 以 `[lua] ` 前缀写到内核串口（QEMU 无头门禁可见）。
 
+### 3.5 桌面外壳策略：`sky.set_desktop_policy(...)`
+
+外壳代码分成两层：`main.cpp` / `loader.cpp` / `synthesizer/wm_client.cpp` 里的合成、z 序、焦点、拖拽、缩放、窗口回收是**机制**；`sky_policy.{h,cpp}` 里的 `SkyShellPolicy` 是**策略**。机制只读策略数值，不判断当前是 Windows 还是 macOS。Lua 脚本只改策略，所以重载一份脚本就能把整机切到另一种外壳。
+
+两种写法等价：
+
+```lua
+sky.set_desktop_policy("windows")           -- 预设：底部任务栏 + 右侧字符控制键
+sky.set_desktop_policy("macos")             -- 预设：顶部菜单栏 + 底部程序坞 + 左侧红绿灯
+sky.set_desktop_policy{ shell = "macos" }   -- table 写法，可在预设上继续覆盖字段
+```
+
+名称不区分 `mac` / `macOS` / `win` / `Windows` 等常见写法；无法识别的名字只打一条 `[desktop] lua: policy: unknown shell ...` 日志，保留当前策略。
+
+预设值：
+
+| 字段 | Windows | macOS | 说明 |
+|---|---|---|---|
+| `shell` | `windows` | `macos` | 外壳形态 |
+| `bar_position` | `bottom` | `top` | 主栏位置（任务栏 / 菜单栏） |
+| `bar_height` | `44` | `28` | 主栏高度，可覆盖，限制在 20..64 |
+| `dock_height` | `0` | `84` | 底部程序坞占用带高，可覆盖，限制在 0..160 |
+| `control_side` | `right` | `left` | 窗口控制键在标题栏的哪一侧 |
+| `control_style` | `glyphs` | `traffic_lights` | 字符控制键 / 红黄绿三色圆点 |
+| `accent_color` | `0x60CDFF` | `0x0A84FF` | 强调色，`0xRRGGBB` |
+
+table 写法的可选覆盖字段：`bar_position`（`"top"` / `"bottom"`）、`bar_height`、`dock_height`、`control_side`（`"left"` / `"right"`）、`control_style`（`"glyphs"` / `"traffic_lights"`）、`accent_color`。注意 table 里的 `shell` 会先套用整套预设，再按同表中的覆盖字段逐项修改。
+
+策略改变后，机制层随之调整的地方：
+
+- `main.cpp` 的工作区上下内缩（`SkyPolicyWorkTop/WorkBottom`）与两条动态行带（`Window::SetDynamicRows2`）：Windows 留出底部任务栏，macOS 留出顶部菜单栏与底部程序坞；
+- 外壳绘制：Windows 任务栏（亚克力底、开始按钮、窗口按钮、右侧时钟）与 macOS 顶栏（菜单文字 + 右上时钟）+ 底部 Dock（悬浮胶囊）按策略分发；
+- `loader.cpp` 的标题栏与窗口 chrome：macOS 把三色圆点画在左侧并居中标题，Windows 在右侧画字符控制键；最大化窗口与对话框 chrome 也走同一策略；
+- 命中测试与控制键矩形统一用 `SkyCtrlRect`，绘制和点击不会因为换边而错位；
+- `synthesizer/wm_client.cpp` 的 `wm_client_apply_policy()` 在策略切换后重算所有客户端窗口的最大化/贴靠几何与 chrome 缓冲。
+
+每次执行 Lua 主题（包括 Settings 里重新加载）都会先调用 `SkyPolicyReset()`，再运行脚本。因此没写 `set_desktop_policy` 的旧主题会自动回到默认 Windows 形态；`theme_macos.lua`、`theme_windows.lua` 分别显式切到对应预设。
+
+### 3.6 `sky.get_desktop_policy()`
+
+返回当前策略 table，字段与上表一致：`shell`、`bar_position`、`bar_height`、`dock_height`、`control_side`、`control_style`、`accent_color`。桌面每次执行脚本后还会向串口打印一行当前策略，格式固定：
+
+```text
+[desktop] policy: shell=macos bar=top bar_h=28 dock_h=84 controls=left style=traffic_lights accent=0x0A84FF
+```
+
+无头门禁直接用这行日志与 `[desktop] theme: load path=/mp/theme_macos.lua` 判断切换是否生效。
+
 ## 4. 修改与验证
 
 1. 修改 `programs/desktop/desktop.lua`（或镜像里的 `/mp/desktop.lua`）；
 2. `make cm` / `make -C programs` 会把 `desktop.lua` 重新 e2cp 进 `disk.img`；
-3. 重启 QEMU 后，桌面启动日志会输出 `source=file`、窗口样式与壁纸回读样本：
+3. 重启 QEMU 后，桌面启动日志会输出 `source=file`、窗口样式、外壳策略与壁纸回读样本：
+   `[desktop] policy: shell=windows bar=bottom ...`、
    `[desktop] lua: wallpaper: script-painted fb=... WxH top=0x... mid=0x... bottom=0x...`
 4. 无头验证：
 
 ```powershell
 pwsh -File res/scripts/test/lua_desktop_smoke.ps1 `
      -Root C:\ZSY\SkylineSystem -UseDisk -WaitSeconds 90 `
-     -ExpectWallpaperTop 0x102040 -ExpectWallpaperBottom 0x7A2F6E `
      -ExpectTitleColor 0x232A45 -RequireSource file
 ```
 
-脚本等待串口 `[desktop] lua:` 标记，截取 QEMU 屏幕（PPM）并采样壁纸/标题栏像素；
-显式传入 `-ExpectWallpaperTop/Bottom` 时校验对应像素（默认脚本为线性渐变，采样点与
-期望色一致），否则只检查壁纸非均匀/与窗口对比，不假设脚本画的是什么图案。
-截图默认保存在 `C:\ZSY\SkylineSystem\lua_desktop.ppm`。
+默认 `desktop.lua` 画的是四段渐变加三团柔光，不再适合写死两端颜色；
+不传 `-ExpectWallpaperTop/Bottom` 时脚本只检查壁纸非纯黑、与窗口 chrome 可区分。
+若要校验某份主题的具体颜色，再按该脚本实际绘制的像素传这两个参数。
+
+外壳策略的实机验证在 `res/scripts/test/desktop_features_smoke.ps1` 里：门禁依次通过
+Settings 选中 `themes.index` 第 4 项（macOS）和第 5 项（Windows），断言
+`[desktop] theme: load path=/mp/theme_macos.lua` / `theme_windows.lua` 与对应
+`[desktop] policy:` 日志，并对比两张截图确认外壳布局确实变化；随后切回 Mint，
+验证不带策略调用的主题会把策略重置回默认 Windows 形态。
 
 > 说明：脚本在桌面启动时执行一次；修改后重启生效。窗口几何（宽度/标题栏高度/客户端
-> 协议页）保持固定，只开放视觉参数，避免客户端与合成器布局漂移。
+> 协议页）保持固定；`set_window_style` 只改视觉参数，`set_desktop_policy` 改外壳布局与
+> 控制键形态，两者都不改客户端协议页，避免客户端与合成器布局漂移。
 
 ## 5. 已知限制
 

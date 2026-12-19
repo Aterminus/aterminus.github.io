@@ -4,8 +4,8 @@
 # 桌面安装程序、设置与记事本文件对话框
 
 本文记录桌面可用性增强：安装程序、桌面设置 / Lua 配置加载界面、
-以及记事本的打开 / 关闭文件对话框。三者都运行在现有窗口管理 client 模型上，
-不改变窗口几何/协议页布局；桌面内嵌 Lua 仍然是壁纸与窗口主题的执行引擎。
+记事本通过窗口管理器打开的真实文件对话框，以及由 Lua 切换的 Windows/macOS 桌面外壳策略。
+桌面内嵌 Lua 仍然是壁纸、窗口主题和外壳策略的执行入口。
 
 ## 1. 组成与入口
 
@@ -31,19 +31,22 @@ UI/串口标记 overwrite。
 
 | 文件 | 内容 |
 |---|---|
-| `/mp/themes.index` | `显示名|/mp/路径` 行；Aurora / Ember / Mint |
+| `/mp/themes.index` | `显示名|/mp/路径` 行；Aurora / Ember / Mint / macOS / Windows |
 | `/mp/theme_aurora.lua` | 脚本自绘壁纸（0x102040→0x7A2F6E + 极光带/星点）+ `sky.set_window_style{...}` |
 | `/mp/theme_ember.lua` | 0x2A0F14→0x9C3B2E + 余烬/火星，radius=6 |
 | `/mp/theme_mint.lua` | 0x0F2A24→0x2E7A5E + 棋盘/叶脉，radius=18 |
-| `/mp/files.index` | Notepad Open 列表：`desktop.lua` / 3 个主题 / `notes.txt` |
+| `/mp/theme_macos.lua` | 0x141B33→0x4A2A5C + 柔光/山脊，`sky.set_desktop_policy{shell="macos"}`，radius=12 |
+| `/mp/theme_windows.lua` | 0x0B2A5E→0x2D7BD0 + Fluent 花瓣，`sky.set_desktop_policy{shell="windows"}`，radius=12 |
+| `/mp/files.index` | Notepad Open 列表：`desktop.lua` / 3 个原有主题 / `notes.txt` / macOS 与 Windows 主题 |
 | `/mp/notes.txt` | 示例笔记（UTF-8） |
 
 主题脚本只使用预置的 `wallpaper` FrameBuffer 变量（`width/height/format` +
-`fill/pixel/hline/vline/rect/size`）自己绘制壁纸，并调用
+`fill/pixel/hline/vline/rect/size`）自己绘制壁纸，调用
 `sky.set_window_style{corner_radius,title_color,border_color,separator_color,
-paper_color,ink_color,close_color,shadow_alpha}` 设置窗口 chrome；C++ 不解析
-渐变/颜色配置。安装完成后 Installer 通过命令邮箱请求桌面立即加载
-`/mp/theme_aurora.lua`。
+paper_color,ink_color,close_color,shadow_alpha}` 设置窗口 chrome，并可按需调用
+`sky.set_desktop_policy(...)` 切换外壳形态；C++ 不解析渐变/颜色配置。
+安装完成后 Installer 通过命令邮箱请求桌面立即加载 `/mp/theme_aurora.lua`。
+外层策略接口的字段与预设见 `lua-desktop.md` 第 3.5 节。
 
 ## 3. Settings / `.lua` 配置加载界面
 
@@ -74,18 +77,22 @@ skywin_send_command(q, cmd, arg);
 
 desktop 在每帧轮询所有 WM client 的 `CMD_SEQ`；收到 `LOAD_LUA` 后：
 
-1. `SkyLuaLoadConfigFile(path)` 关闭旧 `lua_State`、重置窗口样式、清空壁纸缓冲、
-   重新建立受限库 + `wallpaper` 变量并执行新脚本；
-2. 用新主题重绘任务栏、控制台与所有窗口 chrome（内容区像素保存/恢复）；
+1. `SkyLuaLoadConfigFile(path)` 关闭旧 `lua_State`、重置窗口样式与外壳策略
+   （`SkyStyleReset()` + `SkyPolicyReset()`）、清空壁纸缓冲，重新建立受限库 +
+   `wallpaper` 变量并执行新脚本；
+2. 用新主题与策略重绘主栏/程序坞、控制台与所有窗口 chrome（内容区像素保存/恢复），
+   并调用 `wm_client_apply_policy()` 重算各客户端窗口几何；
 3. `Compositor::ForceFullCompose()` 强制下一帧整屏重组（壁纸缓冲指针不变，
    否则增量合成会保留旧壁纸行）。
 
-串口证据：`[desktop] theme: load path=/mp/theme_xxx.lua rc=0 radius=<n>`，
-以及重载后的 `[desktop] lua: style ...` / `[desktop] lua: wallpaper: script-painted ...`。
+串口证据：`[desktop] policy: shell=... bar=... bar_h=... dock_h=... controls=... style=... accent=...`、
+`[desktop] theme: load path=/mp/theme_xxx.lua rc=0 radius=<n>`，以及重载后的
+`[desktop] lua: style ...` / `[desktop] lua: wallpaper: script-painted ...`。
 
 ## 4. 记事本打开 / 关闭对话框
 
-`programs/notepad/main.cpp` 增加模态文件对话框（键盘操作，不改窗口几何）：
+`programs/notepad/main.cpp` 不再在自身画布里画浮层，而是通过窗口管理器的对话框协议
+请求一个真正独立的顶层窗口（有自己的标题栏、阴影、圆角、关闭键和模态焦点）：
 
 | 快捷键 | 行为 |
 |---|---|
@@ -93,12 +100,19 @@ desktop 在每帧轮询所有 WM client 的 `CMD_SEQ`；收到 `LOAD_LUA` 后：
 | Ctrl+W | 关闭对话框：**保存并关闭 / 放弃并关闭 / 取消**；Up/Down/Enter/Esc |
 | Ctrl+S | 直接保存到当前路径（无路径时 `/mp/notes.txt`），状态栏短暂显示 `Saved: ...` |
 
-打开时读文件按 `\n` 拆行、处理 CRLF、超长行/超行数截断；失败留在对话框并显示原因。
+请求结构 `SkyWinDialogRequest` 写在客户端协议页的载荷区（slot 32 起），再用
+`skywin_send_command(q, SKYWIN_CMD_DIALOG_OPEN, 0)` 通知 WM；WM 打开窗口后接管键盘，
+关闭时把结果写回 `DLG_RESULT` 并递增 `DLG_RSEQ`。Notepad 在 `sys_yield()` 循环里等
+`DLG_RSEQ` 变化（15 秒超时返回 -1），返回后同步自己的键盘游标并丢弃对话框期间堆积的键。
+打开时读文件按 `\n` 拆行、处理 CRLF、超长行/超行数截断；失败会带着错误提示重新打开对话框。
 关闭对话框里点保存失败也不会退出；放弃直接 `sys_exit(0)`，窗口管理器自动回收窗口。
+
 串口标记（供无头门禁）：
-`[notepad] start content=WxH`、`[notepad] dialog=open items=N`、
-`[notepad] opened path=... bytes=...`、`[notepad] dialog=close`、`[notepad] saved ...`、
-`[notepad] close choice=save|discard|cancel`、`[notepad] exit saved=0|1`。
+- Notepad：`[notepad] start content=WxH`、`[notepad] dialog=open items=N`、
+  `[notepad] opened path=... bytes=...`、`[notepad] dialog=close`、`[notepad] saved ...`、
+  `[notepad] close choice=save|discard|cancel`、`[notepad] exit saved=0|1`；
+- WM：`[wm] dialog: open owner=Notepad kind=list|choice items=N title=...`、
+  `[wm] dialog: close owner=Notepad result=N reason=enter|esc|click|close-button|owner-exit|owner-gone|client-cancel|policy`。
 
 ## 5. 构建与集成
 
@@ -108,8 +122,11 @@ desktop 在每帧轮询所有 WM client 的 `CMD_SEQ`；收到 `LOAD_LUA` 后：
   Ctrl+Alt+S / Ctrl+Alt+N / Ctrl+Alt+I 分别聚焦 Settings / Notepad /
   spawn-or-focus Installer；
 - 主题重载后调用 `Compositor::ForceFullCompose()`（`synthesizer/window.cpp`）；
-- 命令邮箱常量/helper 在 `lib/include/graphic/winstyle.h`，`wm_client.cpp` 提供
-  `wm_client_poll_command()` 与 `wm_client_repaint_chrome()`。
+- 命令邮箱与对话框协议常量/helper 在 `lib/include/graphic/winstyle.h`（slot 24..26 为
+  对话框结果/序号/状态，slot 32 起为请求载荷），`wm_client.cpp` 提供
+  `wm_client_poll_command()`、`wm_client_repaint_chrome()` 与 `wm_client_apply_policy()`；
+- 外壳策略模块 `programs/desktop/sky_policy.{h,cpp}`：`SkyPolicyReset()`、
+  `SkyPolicyApplyPreset()`、工作区几何与 `SkyCtrlRect()`；Lua 接口在 `lua_glue.cpp`。
 
 ## 6. 运行验证
 
@@ -118,16 +135,21 @@ desktop 在每帧轮询所有 WM client 的 `CMD_SEQ`；收到 `LOAD_LUA` 后：
 #    wsl e2rm disk.img:/themes.index ...（或直接使用预清理的 disk.img）
 # 2) Installer：等待桌面 ready，发 Ctrl+Alt+I
 #    sendkey ctrl-alt-i
-#    串口应出现 [installer] Install complete: 6/6 files ...，
+#    串口应出现 [installer] Install complete: 8/8 files ...，
 #    以及 [desktop] theme: load path=/mp/theme_aurora.lua rc=0 ...
-# 3) Settings：Ctrl+Alt+S，Down/Enter
+# 3) Settings：Ctrl+Alt+S，Home/Down×2/Enter 选 Mint
 #    串口应出现 [desktop] theme: load path=/mp/theme_mint.lua rc=0 radius=18
-# 4) Notepad：Ctrl+Alt+N，Ctrl+O，Down/Enter；再 Ctrl+W
-#    串口应出现 [notepad] dialog=open items=5 / opened path=... / dialog=close
+# 4) 外壳策略：Home/Down×3/Enter 选 macOS，Home/Down×4/Enter 选 Windows，再切回 Mint
+#    串口应出现 [desktop] policy: shell=macos ... / shell=windows ...
+# 5) Notepad：Ctrl+Alt+N，Ctrl+O，Down/Enter；再 Ctrl+W，Esc
+#    串口应出现 [wm] dialog: open / close 与 [notepad] dialog=open / opened path=... / close choice=cancel
 ```
 
 自动验证脚本：`res/scripts/test/desktop_features_smoke.ps1`
 （QEMU + HMP `sendkey` + 串口标记 + screendump 像素差异），详见脚本头注释。
+脚本会清理 `/mp/theme_macos.lua`、`/mp/theme_windows.lua` 等旧安装产物，
+并在结束时核对 themes.index 的 5 个主题、磁盘上的 5 份主题脚本、
+`selected_theme.txt` 以及 macOS/Windows 策略切换的串口标记与截图差异。
 
 ## 7. 已知限制
 
@@ -136,9 +158,10 @@ desktop 在每帧轮询所有 WM client 的 `CMD_SEQ`；收到 `LOAD_LUA` 后：
 - Notepad 的 Open 列表仍读静态 `/mp/files.index`（Notepad 未改用 readdir）；
   Explorer 通过新增 syscall 23 真实枚举目录，见第 11 节。
 - 主题脚本只允许 `/mp/` 路径；命令邮箱参数区 32 字节（路径 ≤31 字节）。
-- 窗口几何固定（宽高/标题栏/客户端协议页），主题只改视觉参数；脚本启动/重载时
-  执行一次，修改文件后需按 R/重新选择主题或重启桌面。
-- Notepad 保存把 CRLF 规范化为 LF；Open 列表上限 16 项。
+- 窗口几何（宽高/标题栏/客户端协议页）保持固定；`set_window_style` 只改视觉参数，
+  `set_desktop_policy` 只改外壳布局与控制键形态；脚本启动/重载时执行一次，修改文件后
+  需按 R/重新选择主题或重启桌面。
+- Notepad 保存把 CRLF 规范化为 LF；Open 列表上限 20 项（受协议载荷区大小限制）。
 - `printf_` 不支持 `%a` 等既有 libc 限制仍适用（见 docs/lua-desktop.md）。
 - 内核 FS 写路径与 AHCI 轮询的 SMP 兼容修复见下节；安装器假设 `/mp` 可写。
 
@@ -949,3 +972,163 @@ B-2/B-3 后，两次运行的 `legacy − strict` 都是 +0.0 ms —— 三种�
 加上固定 +20 ms settle。这不否定 B-1 的风险（修复前后重绘频率不同确实会
 破坏 A/B 等 bias），结论是：A/B 的相对方向仍有效，绝对值以 15.4 的
 修正探针重采值为准。
+
+## 16. 桌面外壳策略分离与 WM 真实对话框（2026-12）
+
+这一章记录两件事：外壳机制与策略拆开，Lua 可以把桌面在 Windows 形态和 macOS 形态
+之间切换；Notepad 的 Open/Close 对话框不再画在自己的画布里，而是由 WM 创建真正的
+顶层窗口。两件事都改了 `programs/desktop`、`programs/notepad`、`programs/installer`
+和 `lib/include/graphic/winstyle.h`。
+
+### 16.1 机制与策略的边界
+
+- **策略层** `programs/desktop/sky_policy.{h,cpp}`：只存一个 `SkyShellPolicy` 结构和
+  几个纯函数。`SkyPolicyReset()` 恢复默认 Windows 策略；`SkyPolicyApplyPreset()` 套用
+  Windows 或 macOS 预设；`SkyPolicyWorkTop/WorkBottom` 给出工作区上下内缩；
+  `SkyPolicyClockBarTop/H` 给时钟定位；`SkyCtrlRect(bodyW, which, &x, &w)` 给出
+  最小化/最大化/关闭三个命中矩形。
+- **机制层** `main.cpp`、`loader.cpp`、`synthesizer/wm_client.cpp`：合成、z 序、焦点、
+  拖拽、缩放、窗口回收、输入路由都不判断 `shell` 的值，只读策略数值。绘制与命中
+  共用 `SkyCtrlRect`，所以控制键换到左边时点击区不会漂移。
+- **Lua 入口** `sky.set_desktop_policy("macos"|"windows")` 或传 table 覆盖字段；
+  `sky.get_desktop_policy()` 回读当前值。字段表和预设见 `lua-desktop.md` 第 3.5 节。
+
+两种形态的具体差异：
+
+| 部位 | Windows 形态 | macOS 形态 |
+|---|---|---|
+| 主栏 | 底部 44px 任务栏（半透明底、开始按钮、窗口胶囊、右侧时钟） | 顶部 28px 菜单栏（左侧应用名/菜单文字，右上时钟） |
+| 程序坞 | 无 | 底部 84px 占用带，带内居中悬浮的 Dock 胶囊 |
+| 工作区 | `barH = 44`，`maxTop = 0`，底部内缩 44 | `barH = 28`，`maxTop = 28`，底部内缩 84 |
+| 窗口控制键 | 标题栏右侧三个字符按钮 | 标题栏左侧红黄绿圆点，标题居中 |
+| 对话框/最大化 chrome | 与普通窗口同一套字符控制键 | 同一个红绿灯绘制路径（`SkyPaintDialogChrome` / `SkyPaintMaximizedChrome` 按策略选样式） |
+| 强调色 | `0x60CDFF` | `0x0A84FF` |
+
+策略变化后要改的地方都集中在几个入口：`main.cpp` 重新计算 `barH/maxH/maxTop`，重画
+主栏/Dock，调用 `shell_sync_clean()` 更新动态行带（`Window::SetDynamicRows2`，窗口有
+`dyn2` 字段两条带），刷新开始菜单和对话框，控制台最大化窗口重新布置，最后对每个
+客户端调用 `wm_client_apply_policy()`。`wm_client.cpp` 里新增了 `rzRows` 记录上次
+缩放表面用了多少行，避免换策略后复用旧尺寸的局部表面。主题重载回调把这条链路完整
+跑一遍；单纯重绘而不重算几何会在切换后留下旧任务栏宽度的残影。
+
+Lua 侧的实现位于 `lua_glue.cpp`：`lua_run_config` 在 `SkyStyleReset()` 后调用
+`SkyPolicyReset()`，执行脚本，然后打印一行固定格式的策略日志：
+
+```text
+[desktop] policy: shell=windows bar=bottom bar_h=44 dock_h=0 controls=right style=glyphs accent=0x60CDFF
+[desktop] policy: shell=macos bar=top bar_h=28 dock_h=84 controls=left style=traffic_lights accent=0x0A84FF
+```
+
+Installer 新增两份脚本：`theme_macos.lua` 在壁纸上画 0x141B33→0x4A2A5C 渐变、两处柔光
+和底部山脊剪影，调用 `sky.set_desktop_policy{shell="macos"}` 并配深色 chrome；
+`theme_windows.lua` 画 0x0B2A5E→0x2D7BD0 渐变和 Fluent 风格花瓣块，调用
+`sky.set_desktop_policy{shell="windows"}`。`themes.index` 把两项追加在原有三项之后
+（前 3 项下标不变，旧门禁的 Home/Down/Enter 选择 Mint 仍然有效）；`files.index` 也把
+两项追加在末尾（第 2 项仍是 Aurora 主题）。`desktop.lua` 顶部写明策略用法，并显式调用
+`sky.set_desktop_policy("windows")`，所以默认桌面仍保持原来的 Windows 外观。
+没写策略调用的旧主题（Aurora/Ember/Mint）重载时会因 `SkyPolicyReset()` 自动回到
+Windows 形态——这一点也被门禁的"切回 Mint"步骤覆盖。
+
+### 16.2 WM 对话框协议
+
+协议扩充在 `lib/include/graphic/winstyle.h`，没有改客户端协议页前 24 个槽的含义：
+
+| 槽/常量 | 方向 | 含义 |
+|---|---|---|
+| `[24] DLG_RESULT` | WM → 客户端 | 关闭结果：`-1` 表示取消（Esc/关闭按钮/外部原因），`>=0` 是选中项下标 |
+| `[25] DLG_RSEQ` | WM → 客户端 | 对话框关闭序号，每关闭一次递增 1（release 语义），客户端据此判断结果就绪 |
+| `[26] DLG_STATE` | WM → 客户端 | `1` 对话框打开中，`0` 已关闭 |
+| `[32..] DLG_PAYLOAD` | 客户端 → WM | 整块按字节拷贝的 `SkyWinDialogRequest`，位于协议页字节偏移 256 |
+| `SKYWIN_CMD_DIALOG_OPEN = 4` | 客户端 → WM | 读取载荷并打开对话框 |
+| `SKYWIN_CMD_DIALOG_CANCEL = 5` | 客户端 → WM | 取消自己名下的对话框 |
+
+`SkyWinDialogRequest` 固定布局：`kind`（`1` 列表选择 / `2` 分支选择）、`item_count`
+（1..20）、`selected`（初始高亮）、`title[48]`、`message[128]`（可选错误提示行）、
+`items[20][56]`。客户端用 `skywin_dlg_publish(q, req)` 写载荷，再发
+`SKYWIN_CMD_DIALOG_OPEN` 命令。WM 在命令邮箱里按 64 位字逐字节拆回结构体；这里
+槽下标是 32，直接按 `q[32 + (bi >> 3)]` 取字，**不能**再乘 8（早先实现多乘了一次 8，
+WM 读到的是偏移 2048 处的零页，日志表现为 `items=1 title=`，对话框只能选中第 0 项）。
+
+### 16.3 WM 侧实现：一个真正的顶层窗口
+
+`main.cpp` 里有一个文件级 `WmDialogState g_dlg`，包含独立的 `Window`、`CompLayer*`、
+560x480 的 `surface`（`DLG_SURF_W/H`）和自身的几何/滚动/按压状态。对话框 body 宽
+460，最多显示 9 行，行高 30。打开流程 `dlg_open()`：
+
+1. 若已有旧对话框先以 `replaced` 关闭；清空状态并拷贝标题、消息和条目；
+2. `dlg_layout()` 按屏幕与策略工作区计算居中位置和可见行数，`dlg_visible_sel()` 把
+   初始高亮夹进范围；
+3. 复用 `g_dlg.surf`（首次 malloc），`dlg_paint()` 画阴影、圆角、标题栏、关闭控件、
+   消息行、条目列表、选中高亮与滚动条，列表支持鼠标悬停高亮；
+4. 填好 `Window` 字段后 `comp.RegisterWindowAuto()` 注册成独立图层，置
+   `DLG_STATE=1`、`ForceFullCompose()`，串口打
+   `[wm] dialog: open owner=... kind=list|choice items=N title=...`。
+
+模态输入由三处保证：
+
+- `wm_refocus()` 在 `g_dlg.open` 为真时把键盘焦点钉在 WM 自己的 reader slot，
+  客户端读不到对话框期间的任何按键；
+- 主循环的键盘处理在 `g_dlg.open` 时对每个按下事件调用 `dlg_handle_key()` 并直接
+  `continue`：Up/Down/PgUp/PgDn/Home/End 改选择并重绘，Enter 以 `g_dlg.sel` 关闭，
+  Esc 以 `-1` 关闭；
+- 鼠标命中优先走 `pressHit=11`：点标题栏可拖动（`dlg_move_to` 受策略工作区边界约束），
+  点关闭控件以 `-1` 关闭，点条目按下记录并在抬起时以该条目关闭，点对话框外部吞掉
+  不穿透到后面的窗口。
+
+关闭函数 `dlg_close()` 注销图层，写 `DLG_RESULT` 与 `DLG_STATE=0`，再以 release 递增
+`DLG_RSEQ`，把 `g_wmKbd` 中除 WM 之外所有 reader 的消费游标推到 head（否则父客户端
+会补读 Up/Down/Enter/Esc），最后打印
+`[wm] dialog: close owner=... result=... reason=...`。`reason` 区分 `enter`/`esc`/`click`/
+`close-button`/`client-cancel`/`owner-exit`/`owner-gone`/`policy`/`replaced`。如果
+`owner` 进程退出或窗口消失，主循环先关闭对话框（`owner-exit`/`owner-gone`）；
+切换主题策略时也会以 `policy` 关闭，避免对话框停在旧策略的坐标上。`dlg_open()`
+失败时 WM 也必须回写 `DLG_RESULT=-1` 并递增 `DLG_RSEQ`，防止客户端死等 15 秒。
+
+### 16.4 Notepad 接入
+
+`programs/notepad/main.cpp` 删掉了旧的 `note_draw_dialog()`、`note_dlg_key()` 和
+`g_dialog/g_dlgSel/g_dlgScroll` 状态，改为：
+
+- `note_dlg_run(req)`：读取当前 `DLG_RSEQ` 作为旧值，`skywin_dlg_publish()` 写请求，
+  `skywin_send_command(SKYWIN_CMD_DIALOG_OPEN)` 发命令，然后在 `sys_yield()` 循环里
+  等 `DLG_RSEQ` 变化；超过 15 秒打 `[notepad] dialog=timeout` 并返回 `-1`；
+- `note_open_dialog_flow()` / `note_close_dialog_flow()` 保留原来的文件索引、失败提示
+  重开、保存/放弃/取消语义和全部串口标记，只是把"画对话框+本地按键"换成了
+  `note_dlg_run()`；
+- 返回后置 `g_dlgSync=1`，主循环据此把本地键盘游标同步到 WM 已经推进过的位置并丢弃
+  旧快照里剩余的按键；打开新文件后置 `g_needFullRedraw=1` 要求整页重绘。
+
+这样对话框可以画出父窗口边界之外（带独立阴影和遮罩），也能被鼠标拖动/点击，
+而 Notepad 自己的内容区不再被浮层遮挡或需要为对话框重排文字。
+
+### 16.5 构建、门禁与实测
+
+编译链没有新增特殊依赖：`desktop` 的 Makefile 自动编入 `sky_policy.cpp`，重编
+desktop/notepad/installer 后执行 `make -C programs` 把四个 ELF 和 `desktop.lua`
+写进 `disk.img`，顶层 `make` 重建 `SkylineSystem-x86_64.iso`（7263 sectors）。
+
+`res/scripts/test/desktop_features_smoke.ps1` 同步了以下内容：
+
+- 磁盘预处理与清理列表加入 `theme_macos.lua`、`theme_windows.lua`，并核对它们不在
+  首启残留里；
+- 断言区新增 F1-F4：通过 Settings 选中第 4 项 macOS、第 5 项 Windows，检查
+  `[desktop] theme: load path=/mp/theme_macos.lua` / `theme_windows.lua`、策略日志
+  `shell=macos ... controls=left style=traffic_lights` 与 `shell=windows ... controls=right style=glyphs`，
+  并比较 macOS/Windows 截图差异；随后切回 Mint 验证默认策略恢复；
+- 磁盘断言 E1/E6/E7/E8 覆盖 `themes.index` 的 5 个主题、磁盘上的 5 份主题脚本以及
+  macOS/Windows 脚本里的 `set_desktop_policy` 调用；
+- 对话框断言 D1-D7 保持不变，串口额外核对 `[wm] dialog: open ... title=Open File` 与
+  `[wm] dialog: close ... result=1 reason=enter`。
+
+最近一次完整门禁（`desktop_features_smoke.ps1 -RequireNotepadMarkers -WaitSeconds 90
+-ActionWaitSeconds 25`）结果 PASS、0 warning，覆盖 K0（无 STALL WATCHDOG）、
+A1-A5、B1-B11、D1-D7、F1-F4、C1-C4、E1-E8。证据在 `desktop_features_serial.log`
+和 `desktop_features_macos.ppm` / `desktop_features_windows.ppm` 等截图中。
+
+排查过程中有一轮 QEMU 曾在启动几秒后出现 21 次 `STALL WATCHDOG`（CPU0 的锁记账停在
+`VMM::CleanPM` 与 `file_cache_idle_handler` 的锁上，CPU2/3 等在同地址，伴随一次
+`TLB shootdown: ACK timeout`），门禁无输入响应。该现象在随后重跑同一镜像时未复现，
+且失败串口里没有任何本次新增的 WM 对话框或策略日志；当时定位到的是既有内核的
+持锁被抢占/TLB ACK 记账窗口，不能归到本轮桌面改动，但说明这个内核问题仍可能偶发，
+后续若再出现应优先保留串口现场并按 `kernel/src/arch/x86_64/vmm/vmm.cpp` 的
+`WaitAcks()`/`CleanPM()` 调用链复查。
