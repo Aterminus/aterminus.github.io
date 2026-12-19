@@ -225,7 +225,7 @@ QEMU q35 有一条位于 `0x10000000000`（1 TiB）的保留/MMIO 项，于是�
 - 位图元数据 32 MiB → 80 KiB；
 - 分配器初始化要扫的页号 2.68 亿 → 52 万（启动也更快）。
 
-修法：`max_phys` 只统计 `LIMINE_MEMMAP_USABLE` 段的上界（PMM 只从这些段发页），
+修法：`max_phys` 只统计 `SKYBOOT_MEMMAP_USABLE` 段的上界（PMM 只从这些段发页），
 全都不满足时再退回全量统计作兜底。
 
 ## 已修复 2：l2 懒初始化只对"非满块"执行（少算 111 MiB）
@@ -278,7 +278,7 @@ PMM: MISMATCH first at l2=0 expect=278 got=203 (word0=0xffffffffffffffff)
 ```
 
 块 0 里按 memmap 应有 278 个空闲页（入口 [1] 的 22 页 + 入口 [6] 的 256 页），
-实际只标出 203 页。`word0` 全 1 是对的（0..0x75000 属于 bootloader/保留）。
+实际只标出 203 页。`word0` 全 1 是对的（0..0x75000 属于引导器/保留）。
 
 下一步: 在 `ensure_l2_init()` 里对块 0 逐入口打印
 `(region_start, region_end, e_base, e_end, s, t, t-s)`，看是哪一次
@@ -478,7 +478,7 @@ PMM: max_phys=... usable=2041 MiB ... free=2041 MiB     (原来 1786)
 - `[vatop] #1 35142 MiB calls=2679` —— 出现 35 GiB 的异常累计分配。
 
 说明这批"被多算成已用"的页里混有别处当作保留区的页（很可能是引导期
-页表/栈等被 Limine 标记为 usable、实际仍在使用）。所以这不能只改一行：
+页表/栈等被引导器标记为 usable、实际仍在使用）。所以这不能只改一行：
 必须先把这批页找出来单独保留，再放开位图。
 
 已回退，并在 `bits_clear()` 处留下完整注释（缺陷描述 + 复现数据 + 回退原因）。
@@ -2335,7 +2335,7 @@ QEMU 3 GiB 时 RAM 被 PCI hole 分成两段，高段在 4 GiB 以上，而 HHDM
 PMM 把高段页发出去后内核一写就崩。
 
 建议后续单独处理（二选一）：
-1. Init 时把 `max_phys` 截断到 HHDM 实际上界（Limine 有 hhdm 请求可查）；
+1. Init 时把 `max_phys` 截断到 HHDM 实际上界（SkylineBoot 的 `skyboot_info.hhdm_offset` 加上实际映射上界，按内存图算）；
 2. 或把高于 HHDM 上界的 USABLE 段整体标为不可用。
 
 ## 修复 HHDM 只覆盖前 4 GiB（PMM 发页越界 → 内核缺页）

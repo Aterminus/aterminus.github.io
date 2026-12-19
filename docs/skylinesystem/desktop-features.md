@@ -210,7 +210,7 @@ Notepad Open/Close/Cancel、R 重载。证据：`desktop_features_serial.log` �
 
 ### 9.4 64MB 低内存模式
 
-QEMU `-m 64M` 的可用内存只有约 56MiB（Limine/固件保留）。实测结论：
+QEMU `-m 64M` 的可用内存只有约 56MiB（SkylineBoot、内核/模块和固件保留）。实测结论：
 
 | 配置 | 结果 |
 |---|---|
@@ -247,10 +247,11 @@ SkylineSystem Setup：在保留旧 6 个主题/配置资源安装（旧 QEMU 门
 构建目标：
 
 ```sh
-make os-pkg          # 生成 programs/bin/os.pkg，并 e2cp 到 disk.img:/os.pkg
+make os-pkg          # 生成 programs/bin/os.pkg；disk.img 存在时再 e2cp 覆盖 /os.pkg
 ```
 
-`cm` / `ma` 在 kernel 与 programs 构建完成后自动调用 `os-pkg`。包由
+`cm` / `ma` 在 kernel 与 programs 构建完成后自动调用 `os-pkg`；该目标先依赖 `boot`
+和 `tools`，所以每次打包前都会先把当前 SkylineBoot 产物准备好。包由
 `tools/bin/build_os_pkg` 生成，格式：
 
 ```
@@ -268,25 +269,30 @@ u32 version=1, entry_count, flags, reserved
 - Python 构建器带独立解码器 roundtrip 自检；C 安装器有 ~75 行 LZ4 block
   解码器，按块解压后 `fwrite`，不把整包读入内存。
 
-当前包（默认不含 doom.wad）：
+包里的条目不是写死的：`tools/build_os_pkg.c` 先按固定列表收文件，再补
+`PROGRAM_ELFS`，缺哪个源文件就打一行 `skip missing` 跳过，所以条目数和字节数随
+构建产物变化，以 `make os-pkg` 最后打印的 `entries=... raw=...` 为准。固定列表和
+程序列表当前包含：
 
 ```
-entries=28, compressed=5,460,395 B, raw=8,908,221 B
-内容：
-  boot/kernel                      (kernel ELF)
-  boot/modules.saf                 (58 个 DynModule：40 组件 + 18 demo)
-  boot/limine/{limine.conf,limine-bios.sys,BOOTX64.EFI}
-  config/desktop.lua
-  lib/libsky.so
-  programs/{desktop,notepad,settings,installer,doom,hw,hw2}.elf
+boot/kernel                      (kernel ELF)
+boot/modules.saf                 (58 个 DynModule：40 组件 + 18 demo)
+boot/skyboot.cfg                 (SkylineBoot 配置)
+boot/skyboot-bios.bin            (BIOS El Torito 引导镜像)
+EFI/BOOT/BOOTX64.EFI             (UEFI 引导程序)
+lib/libsky.so
+lib/luajit.so                    (desktop.elf 的 DT_NEEDED)
+config/desktop.lua
+programs/{desktop,notepad,settings,installer,doom,explorer,hw,hw2,dos}.elf
+dos/{hello.com,filedemo.com}     (存在时)
 ```
 
-`--with-doom-wad` 可把 IWAD 也打进包（raw ≈20MB）；默认不打包专有 IWAD，
-安装后 DOOM 仍从 `/mp/doom.wad` 读取。
+`--with-doom-wad` 可把 IWAD 也打进包（`data/doom.wad`，raw 约 20MB）；默认不打包
+专有 IWAD，安装后 DOOM 仍从 `/mp/doom.wad` 读取。
 
 ### 10.2 内核 mkdir（syscall 22）
 
-安装器需要建 `/mp/system/boot/modules` 等目录树：
+安装器需要建 `/mp/system/boot`、`/mp/system/EFI/BOOT` 等目录树：
 
 - 固定 syscall 槽 22 从 `reserved` 改为 `mkdir`：
   `sys_mkdir(path, mode) -> 0 / -errno`；
@@ -311,10 +317,10 @@ entries=28, compressed=5,460,395 B, raw=8,908,221 B
 4. 在内存中收集 manifest 文本，所有 package 文件关闭后一次性写
    `/mp/system/os.manifest`（避免 libc FILE 槽复用导致跨多次
    `fopen/fclose` 的 manifest 写丢失）：
-   `[setup] manifest written: /mp/system/os.manifest (937 bytes)`；
-5. 汇总：
-   `[setup] os install complete: 18/18 files, compressed=5,793,850 B,
-   installed=8,908,221 B, failed=0`；
+   `[setup] manifest written: /mp/system/os.manifest (<字节数> bytes)`；
+5. 汇总（`N`、`X`、`Y` 按当前包实际值打印）：
+   `[setup] os install complete: N/N files, compressed=X B,
+   installed=Y B, failed=0`；
 6. 保留 `[installer] READY: window mounted`、Aurora LOAD_LUA 请求、
    Esc/Enter 退出；UI 标题为 “SkylineSystem Setup”，副标题
    “Install entire operating system”。
@@ -329,12 +335,15 @@ entries=28, compressed=5,460,395 B, raw=8,908,221 B
 ```
 SKYOS1 installed
 version=1
-boot/kernel=3432280
-boot/limine/BOOTX64.EFI=376832
+boot/kernel=<字节数>
+boot/skyboot.cfg=<字节数>
+boot/skyboot-bios.bin=<字节数>
+boot/modules.saf=<字节数>
+EFI/BOOT/BOOTX64.EFI=<字节数>
 ...
-programs/settings.elf=76992
-total_files=28
-installed_bytes=8907853
+programs/settings.elf=<字节数>
+total_files=<包内条目数>
+installed_bytes=<解压后总字节数>
 ```
 
 ### 10.5 QEMU 验证
@@ -351,23 +360,15 @@ installed_bytes=8907853
   - `programs/desktop.elf`、`lib/libsky.so` >100KiB；
   - setup 文件计数 == manifest total_files（容差 0）。
 
-实测（2026-11，最终包 5,460,395 B）：
-
-```
-SETUP OS SMOKE: PASS (0 warning(s))
-A1..A8 PASS；E1..E6 PASS
-[setup] os install complete: 18/18 files ... failed=0
-[setup] manifest written: /mp/system/os.manifest (937 bytes)
-```
-
-截图：`setup_os_installer.png`（Setup 窗口 + 安装日志）。
+2026-11 的首版包在 QEMU 上跑过完整 PASS（当时是 28 项、安装 18 个文件、包 5,460,395 B）。2026-12 SkylineBoot 重写后，包内引导文件换成了 `boot/skyboot.cfg`、`boot/skyboot-bios.bin`、`EFI/BOOT/BOOTX64.EFI`；再加上后续功能轮次塞进来的 `lib/luajit.so`、`dos/*.com`、`explorer`、`dos` 等条目，总条目数已经和首版不同。门禁断言本身没改（`failed=0`、`os.manifest` 有 totals、安装文件数等于 `total_files`），但条目数和字节数要以当前包输出为准，别照抄旧日志；新布局的 Setup 安装还需重跑一次该脚本确认。
 
 ### 10.6 边界（重要）
 
-- Setup 安装的是 完整 OS 系统树到 ext4 `/mp/system`（kernel/modules/
-  bootloader 文件/程序/库/配置），不是从零分区、写 MBR 与
-  `limine bios-install` 的“裸机装系统”流程；当前内核/用户态没有原始块设备
-  写接口，bootloader 安装仍由构建期 ISO/HDD 镜像负责。
+- Setup 安装的是完整 OS 系统树到 ext4 `/mp/system`（`boot/kernel`、`boot/modules.saf`、
+  `boot/skyboot.cfg`、`boot/skyboot-bios.bin`、`EFI/BOOT/BOOTX64.EFI`、程序/库/配置），
+  不是从零分区、写 MBR 的“裸机装系统”流程；当前内核/用户态没有原始块设备写接口，
+  引导器安装仍由构建期 ISO/HDD 镜像负责（BIOS 写 MBR/El Torito，UEFI 放 ESP 里
+  的 `EFI/BOOT/BOOTX64.EFI`）。
 - 目标盘是 QEMU 的 ext4 `disk.img`；FAT/SAF 目标返回 `-ENOSYS`。
 - 默认不复制专有 `doom.wad` 和可选 TTF 字体；需要时用
   `tools/bin/build_os_pkg --with-doom-wad` 或安装后手动 e2cp。

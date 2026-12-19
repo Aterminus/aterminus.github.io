@@ -3,7 +3,7 @@
 
 # SkylineSystem 文档
 
-这里是 38 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
+这里是 39 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
 
 **从这里开始读：**[文档地图](skylinesystem/README.md) ·
 [架构与启动流程](skylinesystem/architecture.md) ·
@@ -13,12 +13,13 @@
 
 安全机制、已知边界和漏洞上报流程单独放在 [安全状态与漏洞上报](SECURITY.md)。
 
-## 入门（3）
+## 入门（4）
 
 | 文档 | 内容 |
 |---|---|
 | [文档地图](skylinesystem/README.md) | 每篇文档写什么、对应哪棵源码树。 |
-| [架构与启动流程](skylinesystem/architecture.md) | 分层、目录结构，以及从 Limine 到第一个用户态 ELF 的启动路径。 |
+| [架构与启动流程](skylinesystem/architecture.md) | 分层、目录结构，以及从 SkylineBoot 到第一个用户态 ELF 的启动路径。 |
+| [SkylineBoot 引导器](skylinesystem/skylineboot.md) | BIOS/UEFI 两套引导链路、SBP v1 协议、`/boot/skyboot.cfg`、ISO/HDD 镜像布局与已知边界。 |
 | [内核组件构建说明](skylinesystem/kernel-build.md) | 三条构建流水线：Tier 0 核心、40 个 component `.ko`、`modules.saf` 打包，以及新增组件的步骤。 |
 
 ## 内核结构与模块（6）

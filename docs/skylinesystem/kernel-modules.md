@@ -278,9 +278,9 @@ trusted 组件 .ko（manifest 名 kernel.*，从 modules.saf 加载）不允许�
 # 内核模块（.ko）
 make -C kernel modules          # -> 18 demo + 40 组件 .ko
 make -C kernel modules-saf      # -> kernel/bin-x86_64/modules.saf
-make -C kernel modules-check    # readelf 契约自检（56 个 .ko）
-# ISO 构建把 56 个 .ko 打成 boot():/boot/modules.saf，res/limine.conf 只声明这一项
-# 内核启动: KmodInit -> KmodBootIngest(解析 modules.saf) -> KmodBootLoad(BIOS/BOOT flag)
+make -C kernel modules-check    # readelf 契约自检（58 个 .ko）
+# ISO 构建把 58 个 .ko 打成 /boot/modules.saf，res/skyboot.cfg 只挂这一个 module
+# 内核启动: KmodInit -> KmodBootIngest(解析 modules.saf) -> KmodBootLoad(KMOD_MF_BOOT)
 ```
 
 `.ko` 作者最小示例：

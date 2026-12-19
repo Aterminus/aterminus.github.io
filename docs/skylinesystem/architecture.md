@@ -23,7 +23,7 @@
 │  ├─ 网络    net/  e1000 82574L + lwIP 已接通（DHCP/ping/TCP）   │
 │  └─ 数据结构 klib/algorithm/ ART、RBTree、hashmap（改编）       │
 ├────────────────────────────────────────────────────────────────┤
-│  Limine 启动协议（BIOS + UEFI）→ 64 位直接执行                  │
+│  SkylineBoot 引导器（BIOS + UEFI，SBP v1）→ 64 位直接执行        │
 └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -31,10 +31,12 @@
 
 ## 2. 目录布局
 
-`kernel/src` 放 Tier 0 固定核心。驱动/文件系统/网络/调度的实现代码和 40 个组件壳子也都在 `kernel/modules` 下：实现编成共享库链进内核，壳子编成独立的 `.ko`。58 个 `.ko`（40 个组件 + 18 个示例）打进一个 **modules.saf**，由 Limine 加载。内核里已经没有 `.kbuiltin` 组件表了。见 [kernel-dynlink.md](kernel-dynlink.md)、[kernel-modules.md](kernel-modules.md)、[kernel-components.md](kernel-components.md)。
+`kernel/src` 放 Tier 0 固定核心。驱动/文件系统/网络/调度的实现代码和 40 个组件壳子也都在 `kernel/modules` 下：实现编成共享库链进内核，壳子编成独立的 `.ko`。58 个 `.ko`（40 个组件 + 18 个示例）打进一个 **modules.saf**，由 SkylineBoot 按 `/boot/skyboot.cfg` 加载。内核里已经没有 `.kbuiltin` 组件表了。见 [kernel-dynlink.md](kernel-dynlink.md)、[kernel-modules.md](kernel-modules.md)、[kernel-components.md](kernel-components.md)。
 
 | 路径 | 职责 |
 |---|---|
+| `boot/` | SkylineBoot 引导器：`common/` 公共层、`bios/` stage1/stage2、`uefi/` `BOOTX64.EFI`、`include/boot.h`；协议头在 `kernel/include/boot/skyboot.h` |
+| `tools/` | 宿主构建工具：`mkfat`/`mkbootdisk` 生成启动镜像，`make_modules_saf`/`build_os_pkg` 打包内核模块与系统包 |
 | `kernel/src/arch/<arch>/` | Tier 0 架构核心：`start.S/init.cpp`、`interrupt/`（GDT/IDT/ISR）、`vmm/`、`cpu/`、`simd/`、`schedule/`（调度核心和 syscall 入口）、`kmod/`（加载与治理） |
 | `kernel/src/mem/` | Tier 0 内存机制：`pmm.cpp`（物理页）、`heap.cpp` / `new.cpp` / `new2.cpp`（SLAB/SLUB） |
 | `kernel/src/klib/` | Tier 0 内核库：kprintf、串口、stallwatch、字符串、ART、hashmap、rbtree、队列 |
@@ -47,11 +49,15 @@
 | `programs/` | 用户态：`desktop/`（窗口管理器和合成器）、`helloworld*/` |
 | `lib/` | 用户态 libc（`stdc/`、`graphic/`、`base/`） |
 | `ablib/` | 手写热路径 libc 原语（memcpy/memset，AVX/AVX2 分派） |
-| `res/scripts/` | QEMU 启动脚本（Linux / WSL / Windows） |
+| `res/scripts/` | QEMU 启动脚本（Linux / WSL / Windows）；`res/skyboot.cfg` 是 SkylineBoot 的默认配置 |
 
-`lwext4`、`fatfs`、`lwip`、`flanterm`、`limine-protocol`、`stb_truetype` 是第三方移植，不是原创。lwIP 是真接通的：e1000 驱动加 DHCP、ICMP ping、TCP，见 [docs/network.md](network.md)。
+`lwext4`、`fatfs`、`lwip`、`flanterm`、`stb_truetype` 是第三方移植，不是原创。lwIP 是真接通的：e1000 驱动加 DHCP、ICMP ping、TCP，见 [docs/network.md](network.md)。
 
 ## 3. 启动顺序
+
+### 引导阶段（第 0 层）
+
+固件先把控制权交给 SkylineBoot：BIOS 走 `stage1` → `stage2`，UEFI 直接跑 `BOOTX64.EFI`。它在控制台画启动菜单，读 `/boot/skyboot.cfg`，从 FAT/ISO 卷加载 `/boot/kernel` 和 `/boot/modules.saf`（还有入口里列出的其他模块），建好 4 级页表、恒等映射、HHDM 和 AP 停泊页，然后按 SBP v1 交接。协议细节、低内存布局和 Multiboot1/2 兼容路径单独写在 [skylineboot.md](skylineboot.md)。
 
 `kernel/src/arch/x86_64/init.cpp` 里的 `x86_64_init()` 分两层跑。
 
@@ -74,7 +80,7 @@ cli（组件图初始化全程外部中断保持关闭）
                                                   → KdllInit() 常驻核心服务
 ```
 
-第 2 层：DynModule 图。Limine 传一个模块 `boot():/boot/modules.saf`；`KmodSafIngest()` 解析归档，把镜像里 58 个 `.ko` 全注册进镜像池（`kernel.*` 标可信）。然后 `KmodBootLoad()` 按提供者优先的顺序加载 43 个启动模块（治理自动拉依赖），每个走绑定 → 应用 → 初始化。
+第 2 层：DynModule 图。SkylineBoot 通过 SBP v1 把 `/boot/modules.saf` 放进 `skyboot_info.modules[]`；`main.cpp` 的 `GetBootModuleCount()`/`GetBootModuleInfo()` 把它交给 kmod 层，`KmodSafIngest()` 解析归档，把镜像里 58 个 `.ko` 全注册进镜像池（`kernel.*` 标可信）。然后 `KmodBootLoad()` 按提供者优先的顺序加载 43 个启动模块（治理自动拉依赖），每个走绑定 → 应用 → 初始化。
 
 ```text
 kernel.arch.acpi → kernel.arch.apic → kernel.time.pit/hpet/rtc → kernel.fs.cache
@@ -98,13 +104,13 @@ PrintFSERIAL=1 → sys_sysinfo_init() → sti
 ### 三个值得记住的启动坑
 
 1. PIT 处理程序还没就位之前，IRQ0 不能开罩。所以图里把 `IOAPIC::RemapIRQ(IRQ0→vec32)` 单独放在自己的组件 `kernel.arch.irq` 里（依赖：apic、time.pit、arch.smp），`x86_64_init` 开头就是 `cli`。否则一条乱入的 IRQ 会在 kprintf 握着 `ptf_lock` 的时候落进「未处理 IRQ → 打印」的路径，递归自死锁看起来就像随机卡启动。
-2. 引导栈比老那串写死的调用链更深，因为组件图加上日志本身就深。`start.S` 在 `.bss` 里显式开了 64 KiB 的 `__boot_stack`，不再信 bootloader 留下的栈。
+2. 引导栈比老那串写死的调用链更深，因为组件图加上日志本身就深。`start.S` 在 `.bss` 里显式开了 64 KiB 的 `__boot_stack`，不再信引导器留下的栈。
 3. 初始化线程入队之前必须先 `cli`。要是中断驱动的调度在它刚入队就选中了它，RIP 会落在一份没填完的上下文上，机器当场就死。
 
 ## 4. 地址空间与安全
 
-- 内核镜像从 Limine 拿 HHDM 偏移；早期启动打 `HHDM OFFSET`。
-- KASLR 只靠 bootloader（`-fPIE/-pie`，加载时随机化）。内核自己没有随机化逻辑。构建完之后 `cd kernel && make kaslr-check` 确认没留下 32 位绝对重定位。
+- 内核从 `skyboot_info->hhdm_offset` 拿 HHDM 偏移（SkylineBoot 当前固定传 `0xffff888000000000`）；早期启动打 `HHDM OFFSET`。
+- 内核按 `-fPIE/-pie` 构建，SkylineBoot 实现了 ELF64 `ET_DYN` 的相对重定位，但 `elf64_load_native()` 的 slide 目前恒为 0，KASLR 还没真正启用；内核自己也没有随机化逻辑。构建完后 `cd kernel && make kaslr-check` 只确认没留下 32 位绝对重定位。
 - 用户态和内核地址空间分开。`enable_smep_smap()` 开 SMEP 和 SMAP（内核访问用户页要显式开关），CPUID 允许的地方设 EFER.NXE。
 - 用户态 W^X 在 ELF 加载后按段的 `p_flags` 执行：不可写段去掉 W，不可执行段加 NX。
 - `ua.cpp` 里的用户/内核拷贝校验 MM_USER 和 4 级用户半区上界。在那之前用户态能经 HHDM 别名读写任意物理内存；这个口子堵死了。

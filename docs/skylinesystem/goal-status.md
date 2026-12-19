@@ -266,7 +266,7 @@
 
 - Setup / OS 安装：
   * 新 `tools/bin/build_os_pkg`：SKYOS1 容器 + 64KiB LZ4 block，
-    18 entries（kernel/modules.saf/Limine/desktop.lua/libsky/9 个程序），
+    18 entries（kernel/modules.saf/引导器文件/desktop.lua/libsky/9 个程序），
     `5,460,395 B`（raw `8,908,221 B`，压缩比 0.613）；`make os-pkg`
     自动 e2cp 到 `disk.img:/os.pkg`，`cm`/`ma` 末尾自动调用；
   * 内核固定 syscall 22 mkdir（`ext4_dir_mk`，幂等，ext4-only；
@@ -299,7 +299,7 @@
   PASS；DOOM gate 2G/64M PASS；旧 desktop_features gate 仅 D6 截图 1 cell
   抖动（K0/D1–D7/C/E 其余 PASS，产品行为正常）。
 - 边界：Setup 安装完整系统树到 ext4 `/mp/system`，不做分区/MBR/
-  limine bios-install；WAD 仍从 VFS 流式读，未做 file mmap/per-lump LZ4；
+  引导器安装；WAD 仍从 VFS 流式读，未做 file mmap/per-lump LZ4；
   DOOM 不是 RP2040 384KB 运行环境。
 
 ---
@@ -380,7 +380,7 @@
 
 ---
 
-### 第 5 轮：取消模块内建 + modules.saf 单一 Limine 模块
+### 第 5 轮：取消模块内建 + modules.saf 单一引导模块
 
 - 取消 .kbuiltin：38 个组件壳（37 components/ + dosvm/）用
   `-DKMOD_COMPONENT_AS_KO=1` 把 KCOMPONENT_* 映射为
@@ -391,8 +391,8 @@
   从组件 .ko 未定义符号生成 .kout 表）；
   内核总导出 195 项。
 - SAF：新增 tools/bin/make_modules_saf，把 38 组件 + 17 demo 共 55 个
-  .ko 打进 kernel/bin-x86_64/modules.saf；res/limine.conf 只剩
-  module_path: boot():/boot/modules.saf。
+  .ko 打进 kernel/bin-x86_64/modules.saf；res/skyboot.cfg 只剩
+  module: /boot/modules.saf。
 - 加载器：新增 kernel/src/arch/x86_64/kmod/saf.cpp（KmodSafIngest）；
   镜像池 trusted 标记允许 kernel.* 保留名、能力按清单授予、固定 syscall 槽、
   KMOD_EXF_EXTERNAL 导出；普通 vendor .ko 仍走 STRICT 且不能 EXTERNAL。
@@ -807,3 +807,57 @@
 - 生成器中的 PIT 临时导出也移除；稳定态恢复 58 .ko / 43/43 /
   260 exports / SAF 3,768,952 B。
 - smoke/churn/host/modules 通过。
+
+---
+
+### 第 37 轮：移除外部引导器，换成自研 SkylineBoot
+
+- 背景：原来靠外部预编译引导器加配置文件启动，引导链路和 ISO 布局都不在树内。
+  本轮在仓库里新增 `boot/`，BIOS 与 UEFI 两套实现共用同一套加载/配置/文件系统代码，
+  外部引导器依赖全部删除，`kernel/get-deps` 不再下载它。
+- 新引导器：
+  * 协议：`kernel/include/boot/skyboot.h` 定义 SBP v1，`SKYBOOT_MAGIC=0x31544F4F42594B53`、
+    `SKYBOOT_VERSION=1`、`SKYBOOT_BOOTLOADER_NAME="SkylineBoot 1.0"`，`skyboot_info`
+    176 字节；内存图有 9 种类型（USABLE/RESERVED/ACPI_RECLAIMABLE/ACPI_NVS/
+    BAD_MEMORY/BOOTLOADER_RECLAIMABLE/KERNEL_AND_MODULES/FRAMEBUFFER/RESERVED_MAPPED）；
+  * BIOS：`stage1.asm` 512B（MBR 与 El Torito 共用，偏移 8 放 Boot Info Table）
+    加载 stage2 到 `0x8000`；`stage2_head.asm` 收 E820、选 32bpp VBE；32 位 C 加载器
+    在 `0xA000`；`start32.asm` 进长模式并按 CPUID 开 `EFER.NXE`；8259 PIC 在交接前
+    重映射到 `0x20/0x28` 并全屏蔽；
+  * UEFI：原生 PE32+ `BOOTX64.EFI`，不依赖 gnu-efi；`efi.h` 手写结构体/函数表并
+    静态断言尺寸；用 GOP、BlockIO、内存图、ACPI RSDP；`ExitBootServices` 最多重试
+    16 次后切自带 GDT 和 PML4；Multiboot 经 `mb_stub` 清 `CR0.PG`/`EFER.LME`/
+    `CR4.PAE` 回 32 位；
+  * 公共层：FAT12/16/32（支持 superfloppy/MBR/GPT 分区探测）与 ISO9660 只读解析；
+    `/boot/skyboot.cfg` 支持 `timeout/default/resolution/entry{name,protocol,kernel,
+    cmdline,module,kaslr}`，最多 6 入口、8 module；`resolution` 只解析未应用；
+  * 原生加载：ELF64 `ET_EXEC`/`ET_DYN`，支持 `R_X86_64_RELATIVE` 重定位但 KASLR
+    slide 目前恒为 0；4 级页表，恒等映射和 HHDM（`0xffff888000000000`）用 2MiB 页
+    覆盖到最高可用 RAM/保留区/帧缓冲上界且至少 4GiB，内核用 4KiB 页；AP 先停泊在
+    物理 `0x7000` trampoline，由内核 `smp_init()` 写 `goto_address` 放行；
+  * 兼容路径：Multiboot1/2 把 ELF32 内核和 module 放到 4GiB 以下，构造命令行、
+    引导器名、module、基本内存/内存图、帧缓冲、ACPI（MB2）信息块。
+- 镜像与打包：
+  * 新增 `tools/mkfat.c`/`fatwrite.h` 生成 UEFI El Torito 的 FAT12 `efiboot.img`；
+    新增 `tools/mkbootdisk.c` 生成 MBR stage1 + LBA 2048 起 64MiB FAT32 ESP 的 HDD 镜像；
+  * 顶层新增 `make boot`、`all-hdd`/`*.hdd`、`run-bios`、`run-hdd-bios`、
+    `run-hdd-x86_64`，UEFI 运行用 OVMF（`OVMF_CODE`/`OVMF_VARS` 可覆盖），
+    `QEMU_ACCEL ?= tcg`；
+  * ISO 改为 `xorriso` 打混合镜像：BIOS El Torito（`boot/skyboot-bios.bin`）+ UEFI
+    El Torito（`boot/efiboot.img`）+ `-isohybrid-gpt-basdat`；ISO 内新增
+    `/boot/skyboot.cfg`、`/boot/skyboot-bios.bin`、`/boot/efiboot.img`、`/EFI/BOOT/BOOTX64.EFI`；
+  * `res/skyboot.cfg` 替代旧配置；`make os-pkg` 先依赖 `boot`，固定条目改为
+    `boot/skyboot.cfg`、`boot/skyboot-bios.bin`、`EFI/BOOT/BOOTX64.EFI`、`boot/modules.saf`。
+- 内核适配：`start.S` 保存 `RDI` 传来的 `skyboot_info` HHDM 指针到
+  `skyboot_boot_info_ptr`，`kmain()` 校验 magic/version/size；PMM/SMP/模块表全部改用
+  `skyboot_*` 类型和 `skyboot_info` 字段；`KASLR` 接口保留但 slide 为 0。
+- 验证（QEMU TCG，SeaBIOS + OVMF）：
+  * BIOS HDD、BIOS ISO/CD、UEFI HDD、UEFI ISO/CD 四组原生 SBP v1 全部打印
+    `SkylineBoot 1.0`、进内核并跑到 `KMOD_SELFTEST PASS 14/14`；
+  * Multiboot1/2 在 BIOS/UEFI 的 HDD 与 ISO/CD 上全部进测试内核，MB1 收到
+    `0x2BADB002`、MB2 收到 `0x36D76289`，打印内存图、module=1、帧缓冲、cmdline；
+  * `make os-pkg` 成功产出新布局包（具体条目数按构建产物，见桌面文档）。
+- 文档：新增 `skylineboot.md`，并同步更新架构、构建、模块/动态链接、SMP、PMM、
+  内存优化、桌面 Setup 里仍指向旧引导器/旧 ISO 布局的段落。
+- 边界：KASLR slide 仍为 0；只支持 x86_64；UEFI 只测过 OVMF，未处理 Secure Boot；
+  真机未测；Multiboot 只用自写 ELF32 测试内核验证，没接 GRUB；`resolution` 配置未生效。

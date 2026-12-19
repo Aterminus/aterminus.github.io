@@ -5,12 +5,13 @@
 
 > 面向两类读者：想把内核/组件改动构建出来并验证的人，以及想新增一个内建组件或
 > `.ko` 的人。文中所有命令、路径、段名、宏行为均对应本仓库当前的
-> `kernel/Makefile`、`kernel/linker-x86_64.ld`、`kernel/include/kmod/*` 与顶层
-> `Makefile`。
+> `kernel/Makefile`、`kernel/linker-x86_64.ld`、`kernel/include/kmod/*`、
+> `boot/Makefile` 与顶层 `Makefile`。
 >
 > 相关文档：[kernel-components.md](kernel-components.md)（组件清单/迁移状态）、
 > [kernel-modules.md](kernel-modules.md)（kmod ABI/治理/加载器）、
-> [kernel-dynlink.md](kernel-dynlink.md)（DynModule / modules.saf 统一模型与注入）。
+> [kernel-dynlink.md](kernel-dynlink.md)（DynModule / modules.saf 统一模型与注入）、
+> [skylineboot.md](skylineboot.md)（引导器构建、配置与镜像布局）。
 
 ## 0. 三条流水线
 
@@ -33,8 +34,13 @@
    fd_manager core、HPET、LAPIC/IOAPIC、sched_bench 已迁）。
 3. **demo .ko + SAF**：`kernel/modules/loadable/*.cpp` 编成 18 个 demo/扩展
    `.ko`；`make modules-saf` 用 `tools/bin/make_modules_saf` 把 58 个
-   `.ko` 打进一个 `bin-x86_64/modules.saf`。Limine 只加载这个 SAF；启动时
+   `.ko` 打进一个 `bin-x86_64/modules.saf`。SkylineBoot 只加载这个 SAF；启动时
    `KmodSafIngest` 解析入池，`KmodBootLoad` 按依赖拓扑加载 43 个 BOOT 模块。
+
+引导器是另一条独立流水线：`make boot` 调用 `boot/Makefile`，用 `clang`、`nasm`、
+`ld.lld`、`lld-link` 生成 BIOS 的 `skyboot-bios.bin` 与 UEFI 的 `BOOTX64.EFI`；
+顶层 ISO/HDD 目标再把它们和内核、`modules.saf`、`skyboot.cfg` 装进镜像。细节见
+[skylineboot.md](skylineboot.md)。
 
 > 关键点：依赖拓扑排序发生在启动期，不是构建期。组件 .ko 的 manifest/.in/.out
 > 和 trusted 标记在加载时校验；kernel 实现符号通过 .kout 表在重定位时回填，
@@ -49,18 +55,26 @@
 
 ```bash
 # 完整构建：clean + SAF 用户态打包 + 可选 x86mem + disk.img(缺失时) +
-#          lib + programs + 内核 + .ko + ISO
+#          lib + programs + 内核 + .ko + 引导器 + ISO + os.pkg
 make cm
 
-# 增量构建：内核 + .ko + ISO（复用已存在的 disk.img / programs.saf）
+# 增量构建：内核 + .ko + 引导器 + ISO（复用已存在的 disk.img / programs.saf）
 make SkylineSystem-x86_64.iso -j4
 
 # 只构建内核 + .ko，不出 ISO
 make kernel
+
+# 只构建 SkylineBoot（BIOS + UEFI 产物到 boot/build/）
+make boot
+
+# 生成 BIOS + UEFI 可启动的硬盘镜像（MBR stage1 + FAT32 ESP）
+make all-hdd
 ```
 
-> 首次构建会自动拉取依赖：`kernel-deps` 目标执行 `kernel/get-deps`，
-> `limine-binary/limine` 目标下载并编译 Limine 引导器。
+> 首次构建会执行 `kernel-deps` 目标里的 `kernel/get-deps`，检查树内 vendored
+> 依赖（lwIP、lwext4、FatFs、flanterm、`kernel/include/boot/skyboot.h` 等）是否
+> 齐全；不再下载外部引导器。构建引导器需要 `clang`、`nasm`、`ld.lld`、
+> `lld-link`（或 `lld-link-18`）和 `llvm-objcopy`（或 `llvm-objcopy-18`）。
 
 ### 1.2 内核目录命令
 
@@ -72,9 +86,12 @@ make SS_BUILD_DIR="$(cd .. && pwd)" modules        # 18 demo + 40 组件 .ko
 make SS_BUILD_DIR="$(cd .. && pwd)" modules-saf    # 58 .ko -> bin-x86_64/modules.saf
 make SS_BUILD_DIR="$(cd .. && pwd)" modules-check  # 58 .ko 重定位白名单自检
 make SS_BUILD_DIR="$(cd .. && pwd)" DEBUG=1        # 非 KASLR 调试构建（GDB 地址=链接地址）
-make SS_BUILD_DIR="$(cd .. && pwd)" kaslr-check    # 检查 32S 重定位是否清零
+make SS_BUILD_DIR="$(cd .. && pwd)" kaslr-check    # 检查 R_X86_64_32/32S 绝对重定位是否清零
 make clean                                          # 删除 bin-*/obj-*
 ```
+
+引导器目录另有 `make -C boot`（构建 `stage1.bin`、`skyboot-bios.bin`、`BOOTX64.EFI`）
+和 `make -C boot clean`。
 
 > 直接 `cd kernel && make` 时必须显式传 `SS_BUILD_DIR=<仓库根绝对路径>`；
 > 顶层 Makefile 会自动处理并 export。
@@ -83,16 +100,19 @@ make clean                                          # 删除 bin-*/obj-*
 
 | 产物 | 路径 | 说明 |
 |---|---|---|
-| 内核镜像 | `kernel/bin-$(KARCH)/kernel` | PIE/KASLR（默认）或 DEBUG 构建；无 `.kbuiltin` 组件表 |
+| 内核镜像 | `kernel/bin-$(KARCH)/kernel` | PIE（默认；当前 KASLR slide 为 0）或 DEBUG 构建；无 `.kbuiltin` 组件表 |
 | demo `.ko` | `kernel/bin-$(KARCH)/modules/*.ko` | 18 个 ET_REL demo/扩展 |
 | 组件 `.ko` | `kernel/bin-$(KARCH)/components/**/*.ko` | 40 个 ET_REL 组件 |
-| SAF 归档 | `kernel/bin-$(KARCH)/modules.saf` | 58 个 .ko 的单一 Limine 模块 |
-| ISO | `SkylineSystem-$(KARCH).iso` | 内核 + modules.saf + Limine + programs.saf |
-| HDD 镜像 | `SkylineSystem-$(KARCH).hdd` | `make all-hdd` 生成 |
+| SAF 归档 | `kernel/bin-$(KARCH)/modules.saf` | 58 个 .ko 的单一 SkylineBoot 模块 |
+| 引导器 | `boot/build/stage1.bin`、`skyboot-bios.bin`、`BOOTX64.EFI` | BIOS 与 UEFI 引导产物，`make boot` 生成 |
+| ISO | `SkylineSystem-$(KARCH).iso` | 混合镜像：内核 + modules.saf + SkylineBoot + 配置 + 可选 programs.saf |
+| HDD 镜像 | `SkylineSystem-$(KARCH).hdd` | MBR stage1 + 64 MiB FAT32 ESP，`make all-hdd` 生成 |
 | 用户程序盘 | `disk.img`（ext4，2 GB） | desktop/DOOM 等，`make cm` 在缺失时创建 |
 
-ISO 内部布局：`/boot/kernel`、`/boot/modules.saf`、`/boot/limine/limine.conf`、
-`/boot/programs.saf`、`/EFI/BOOT/BOOT*.EFI`。
+ISO 内部布局：`/boot/kernel`、`/boot/modules.saf`、`/boot/skyboot.cfg`、
+`/boot/skyboot-bios.bin`（BIOS El Torito 引导镜像）、`/boot/efiboot.img`（内含
+`/EFI/BOOT/BOOTX64.EFI` 的 FAT12 El Torito 镜像）、`/EFI/BOOT/BOOTX64.EFI`，
+以及存在时拷入的 `/boot/programs.saf`。
 
 ## 2. 组件 .ko（原 Tier 1）如何构建
 
@@ -140,7 +160,7 @@ KMOD_COMPONENT_SRCS := $(shell find modules/$(KARCH)/components -name "*.cpp") \
 - `-nostdinc -ffreestanding -fno-stack-check -fno-lto`
 - `-ffunction-sections -fdata-sections`（配合链接期 `--gc-sections`）
 - `-O2 -g3`，`-Wall -Wextra`
-- Release：`-fPIE` + 链接 `-pie`（Limine KASLR）；`DEBUG=1`：非 PIE，地址固定
+- Release：`-fPIE` + 链接 `-pie`（给 ELF64 重定位留接口，SkylineBoot 当前 slide 仍为 0，KASLR 未启用）；`DEBUG=1`：非 PIE，地址固定
 - include 路径：`kernel/include`、`ablib`、`lib/include`、`fakestdlib` 等
 
 ### 2.3 组件宏在编译期生成的段（AS_KO 模式）
@@ -184,7 +204,7 @@ KCOMPONENT_END(fs_vfs)
 ```bash
 ld.lld <obj...> [x86mem/memops.o] -nostdlib -static -z max-page-size=0x1000 \
     -gc-sections -Bsymbolic -T linker-$(KARCH).ld [-pie] -o bin-x86_64/kernel
-# release 构建追加 -pie（配合编译期 -fPIE，Limine KASLR 生效）；
+# release 构建追加 -pie（配合编译期 -fPIE；SkylineBoot 能处理 ET_DYN 的 R_X86_64_RELATIVE，但当前 slide=0）；
 # DEBUG=1 构建不加 -pie，地址固定便于 GDB。
 ```
 
@@ -214,7 +234,7 @@ ld.lld <obj...> [x86mem/memops.o] -nostdlib -static -z max-page-size=0x1000 \
 
 ```text
 KmodInit()                 # 注册表/能力/座位/syscall 契约表/KdllInit
-KmodBootIngest()           # 扫描 Limine module: /boot/modules.saf
+KmodBootIngest()           # 扫描 SkylineBoot module: /boot/modules.saf
   └─ KmodSafIngest()       # 解析 root folder，58 个 .ko 入池
        └─ kernel.* → trusted=true（保留名/能力/固定 syscall 槽）
        └─ vendor.* → trusted=false（STRICT 能力策略）
@@ -277,7 +297,7 @@ make -C kernel modules-check
 # == kmod reloc check (allowed: R_X86_64_64/PC32/PLT32/32/32S) ==
 [OK]   bin-x86_64/components/x86_64/components/arch/arch_acpi.ko
 [OK]   bin-x86_64/modules/demo_hello.ko
-...（56 个）
+...（58 个）
 kmod reloc check OK
 ```
 
@@ -291,30 +311,39 @@ kmod reloc check OK
 ```bash
 cp kernel/bin-$(KARCH)/kernel          iso_root/boot/
 cp kernel/bin-$(KARCH)/modules.saf     iso_root/boot/modules.saf
-cp res/limine.conf                     iso_root/boot/limine/
-cp limine-binary/...                   iso_root/boot/limine/  iso_root/EFI/BOOT/
-cp programs/programs.saf               iso_root/boot/
-xorriso -as mkisofs ... -o SkylineSystem-x86_64.iso
-./limine-binary/limine bios-install SkylineSystem-x86_64.iso
+cp res/skyboot.cfg                     iso_root/boot/skyboot.cfg
+cp boot/build/skyboot-bios.bin         iso_root/boot/skyboot-bios.bin
+cp boot/build/BOOTX64.EFI              iso_root/EFI/BOOT/BOOTX64.EFI
+tools/bin/mkfat boot/build/efiboot.img 2949120 fat12 F /EFI/BOOT/BOOTX64.EFI \
+        boot/build/BOOTX64.EFI
+cp boot/build/efiboot.img              iso_root/boot/efiboot.img
+test -f programs/programs.saf && cp programs/programs.saf iso_root/boot/
+xorriso -as mkisofs -R -J -V SKYLINE \
+        -b boot/skyboot-bios.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
+        -eltorito-alt-boot -e boot/efiboot.img -no-emul-boot -isohybrid-gpt-basdat \
+        -o SkylineSystem-x86_64.iso iso_root
 ```
 
 启动路径：
 
 ```text
-Limine 读取 res/limine.conf 的单个 module_path:
-      boot():/boot/modules.saf
+SkylineBoot 读取 /boot/skyboot.cfg，加载 /boot/kernel 和该入口唯一的 module:
+      /boot/modules.saf
+  → 按 SBP v1 填 skyboot_info.modules[]，RDI 传 info 的 HHDM 指针
   → main.cpp GetBootModuleCount/Info 取得 SAF 原始镜像
   → KmodBootIngest() 识别 .saf，KmodSafIngest 解析 root folder
        → 每个 .ko Inspect + 登记到镜像池（kernel.* = trusted）
-  → KmodBootLoad() 加载 41 个 KMOD_MF_BOOT 模块（依赖拓扑）
+  → KmodBootLoad() 加载 43 个 KMOD_MF_BOOT 模块（依赖拓扑）
   → KmodElfLoadImage() 解析 .in/.out/.kmod_manifest、应用重定位，
       未定义符号按 .kout（含 kernel.component.v1）解析
   → governance：契约/版本/能力/依赖/回填/init（失败逆序回滚）
   → 15 个非 BOOT demo 留在池中，供 KmodLoadVersion / 热替换 / selftest 使用
 ```
 
-注意：组件 .ko 与 demo .ko 都通过 `modules-saf` 自动进 SAF；不再需要逐项
-修改 limine.conf。新增组件壳后只需重新 `make modules modules-saf`。
+注意：组件 .ko 与 demo .ko 都通过 `modules-saf` 自动进 SAF；`res/skyboot.cfg`
+只挂一个 `module: /boot/modules.saf`，新增 `.ko` 后不需要改配置。新增组件壳后只需
+重新 `make modules modules-saf`，再重新打 ISO（顶层 `make SkylineSystem-x86_64.iso`
+会顺带跑 `make boot`）。
 
 ## 4. 组件 .ko vs demo .ko：差异速查
 
@@ -359,9 +388,9 @@ Limine 读取 res/limine.conf 的单个 module_path:
 2. 用 `KMOD_IMPORT*` / `KMOD_EXPORT*` / `KMOD_MANIFEST` 声明；所需能力在
    `kernel/src/arch/x86_64/kmod/capability.cpp` 的 STRICT 可信清单登记。
 3. `make -C kernel modules modules-check`。
-4. `make modules-saf` 会自动把新 .ko 收进 modules.saf；不需要改
-   limine.conf。若 `KMOD_MF_BOOT` 启动自动加载，否则由 selftest/`KdllInject`
-   按名加载。
+4. `make modules-saf` 会自动把新 .ko 收进 modules.saf；`res/skyboot.cfg` 仍只挂
+   `/boot/modules.saf`，不需要改配置。若 `KMOD_MF_BOOT` 启动自动加载，否则由
+   selftest/`KdllInject` 按名加载。
 5. 更新 `docs/kernel-modules.md` 的演示模块表（如新增 demo）。
 
 ### 5.3 修改现有组件/头文件时
@@ -407,14 +436,16 @@ pwsh -File res/scripts/test/kmod_smoke.ps1 `
 | 启动 `prepare ... bad name` | 组件 .ko 未被 SAF 标记 trusted（manifest 名不是 kernel.*），或普通 .ko 冒用保留名 |
 | 启动 `EXTERNAL export not allowed` | 普通 .ko 的导出指向 kernel 镜像；只有 trusted 组件可使用 `KMOD_EXF_EXTERNAL` |
 | 组件 init 失败导致启动失败 | 查看 `[kmod] load ... transaction failed ... rollback`，确认依赖/能力/契约条件 |
-| 新 `.ko` 不在池中 | 未执行 `make modules-saf`（SAF 才是 Limine 加载入口） |
+| 新 `.ko` 不在池中 | 未执行 `make modules-saf`（SAF 才是 SkylineBoot 的加载入口） |
 | STRICT 下 `.ko` 被拒 | 未在 `capability.cpp` 可信清单登记能力 |
 
 ## 8. 关键文件速查
 
 | 文件 | 作用 |
 |---|---|
-| `Makefile`（根） | `cm`/`kernel`/ISO 打包/run/clean |
+| `Makefile`（根） | `cm`/`kernel`/`boot`/ISO/HDD/run/os-pkg/clean |
+| `boot/Makefile` | SkylineBoot BIOS/UEFI 构建、`stage1.bin`/`skyboot-bios.bin`/`BOOTX64.EFI` |
+| `boot/include/boot.h`、`kernel/include/boot/skyboot.h` | 引导器内部接口与 SBP v1 协议定义 |
 | `kernel/Makefile` | `find_sources`/`find_module_sources`、编译/链接规则、`.ko`、`modules-check` |
 | `kernel/linker-x86_64.ld` | `.kbuiltin.in/out/desc`、`.kout` 的 KEEP 与边界符号 |
 | `kernel/include/kmod/kmod_abi.h` | ABI 版本、段名、结构体、Tier/flags/能力/契约常量 |
@@ -431,5 +462,5 @@ pwsh -File res/scripts/test/kmod_smoke.ps1 `
 | `kernel/src/arch/x86_64/kmod/governance.cpp` | 加载事务/依赖图/热替换/卸载 |
 | `kernel/modules/x86_64/components/` | 40 个组件壳（13 类子目录） |
 | `kernel/modules/loadable/` | 18 个 `.ko` 演示/扩展源码 |
-| `res/limine.conf` | 单一 `module_path: boot():/boot/modules.saf` |
+| `res/skyboot.cfg` | 单一 `module: /boot/modules.saf`，协议 `skyline` |
 | `res/scripts/test/kmod_smoke.ps1` | QEMU 串口门禁 |

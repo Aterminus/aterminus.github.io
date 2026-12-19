@@ -10,8 +10,8 @@
 >
 > 结论：**Tier 1（内建组件）与 Tier 2（外部 .ko）已合并为一个 DynModule
 > 类别；内核镜像里不再有 .kbuiltin 组件**。40 个原组件壳各自编译成独立
-> .ko，与 18 个 demo/扩展 .ko 一起打进一个 **modules.saf**，Limine 只声明
-> 这一个模块。4 个 Tier0 核心服务（pmm/vmm/heap/syscall 入口）以 resident
+> .ko，与 18 个 demo/扩展 .ko 一起打进一个 **modules.saf**，SkylineBoot 按
+> `/boot/skyboot.cfg` 只挂这一个模块。4 个 Tier0 核心服务（pmm/vmm/heap/syscall 入口）以 resident
 > 节点形式留在模块表里，供模块显式注入。
 
 ## 1. 为什么合并 / 为什么要 SAF
@@ -24,7 +24,7 @@
 2. 两套 tier 常量（POLICY=1 / IMPL=2），tier 出现在清单和自省里；
 3. 不能把内建组件当成可注入对象按名 LoadLibrary；
 4. 一个模块无法在运行期显式注入另一个模块；
-5. 每个 .ko 都要在 limine.conf 里逐个 module_path，模块一多配置就爆炸。
+5. 每个 .ko 都要在引导配置里写一行 `module:`，模块一多配置就爆炸。
 
 现在：
 
@@ -34,7 +34,7 @@
   **kernel.component.v1** 导出表（`obj-<arch>/generated/component_exports.S`）
   供组件 .ko 解析；
 - 所有 .ko（40 组件 + 18 demo）打进一个 **modules.saf**；
-- limine.conf 只有一行 module_path: boot():/boot/modules.saf；
+- `res/skyboot.cfg` 的入口只挂一条 `module: /boot/modules.saf`；
 - KmodSafIngest 解析 SAF 入池，KmodBootLoad 按 manifest 依赖加载。
 
 ## 2. 模型
@@ -53,7 +53,7 @@ Tier0 内核镜像
   └─ resident DynModule 节点（无代码镜像）：
         kernel.mem.pmm / vmm / heap / arch.syscall
 
-Limine 单一模块: modules.saf
+SkylineBoot 单一模块: /boot/modules.saf（skyboot_info.modules[]）
   ├─ 40 个 kernel.* 组件 .ko（trusted）
   │    manifest/.in/.out；实现文件按 modules/mcr 链接进来
   │    已迁组件之间走 .out 跨 .ko 符号表 + .kmod_dep_names provider 先序
@@ -120,7 +120,7 @@ Tier0: ... PMM/VMM/SLAB -> syscall_init -> KmodInit
                                     +-- KdllInit  (登记 4 个 resident 核心服务)
         |
         +-- KmodBootIngest()
-        |     Limine module: boot():/boot/modules.saf
+        |     SkylineBoot module: /boot/modules.saf（skyboot_info.modules[]）
         |     KmodSafIngest: 58 .ko -> 镜像池（kernel.* = trusted）
         |
         +-- KmodBootLoad()
@@ -199,13 +199,21 @@ make SS_BUILD_DIR=$(cd .. && pwd) modules-saf   # -> bin-x86_64/modules.saf
 
 根 Makefile 的 kernel 目标会依次执行 modules 与 modules-saf；ISO 只拷贝
 **kernel/bin-x86_64/modules.saf** 到 **/boot/modules.saf**，不再逐个拷贝
-.ko。res/limine.conf 只有：
+.ko。`res/skyboot.cfg` 的入口只有：
 
 ~~~text
-module_path: boot():/boot/modules.saf
+entry {
+    name: SkylineSystem
+    protocol: skyline
+    kernel: /boot/kernel
+    module: /boot/modules.saf
+}
 ~~~
 
-Setup 的 os.pkg 也包含 boot/modules.saf（不再枚举单个 .ko）。
+SkylineBoot 把它按 SBP v1 放进 `skyboot_info.modules[]`，内核从
+`GetBootModuleCount()`/`GetBootModuleInfo()` 取到原始镜像后交给 `KmodBootIngest()`。
+Setup 的 `os.pkg` 也包含 `boot/modules.saf`（不再枚举单个 `.ko`），另带
+`boot/skyboot.cfg`、`boot/skyboot-bios.bin` 和 `EFI/BOOT/BOOTX64.EFI`。
 
 ## 6. 兼容性 / 信任边界
 

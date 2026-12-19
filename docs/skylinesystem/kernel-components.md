@@ -23,7 +23,7 @@
 - **DynModule（组件 .ko）**：40 个组件壳用 `-DKMOD_COMPONENT_AS_KO=1` 把
   `KCOMPONENT_*` 映射到 `.kmod_manifest`/`.in`/`.out`，各自编译成独立 ET_REL
   `.ko`；实现文件由 `modules/mcr/<component>.sources` 追加进同一个 `.ko`。
-  它们与 demo `.ko` 一起打进 **modules.saf**，由 Limine 单文件加载。
+  它们与 demo `.ko` 一起打进 **modules.saf**，由 SkylineBoot 单文件加载。
   内核镜像里 **不再有 .kbuiltin 静态组件表**。已迁入实现的组件：AHCI、NVMe、
   xHCI/USB、PS/2 键盘/鼠标（见 [module-implementation-migration.md](module-implementation-migration.md)）。
 - **resident 核心节点**：`kernel.mem.pmm/vmm/heap`、`kernel.arch.syscall` 只是
@@ -67,7 +67,7 @@ KCOMPONENT_END(acpi)
   `.kmod_manifest` + `.in`/`.out`，生成独立 `.ko`；
 - `make -C kernel modules` 产出 40 个组件 `.ko`；`modules-saf` 把 40 组件 +
   18 demo 打进一个 `bin-x86_64/modules.saf`；
-- 启动：Limine 只加载 `boot():/boot/modules.saf` → `KmodSafIngest` 解析入池
+- 启动：SkylineBoot 按 `/boot/skyboot.cfg` 加载 `module: /boot/modules.saf` → SBP v1 `skyboot_info.modules[]` → `KmodSafIngest` 解析入池
   （`kernel.*` 标记 trusted）→ `KmodBootLoad` 按 `.in` 依赖拓扑加载 43 个 BOOT 模块；
 - 失败逆序回滚；环/缺失依赖/能力问题在启动日志中以 `[kmod]` 审计可见；
 - trusted 组件 `.ko` 不允许外部同名热替换/卸载（§9.6 的限制仍然适用）。
@@ -241,7 +241,7 @@ QEMU 实测：`[kmod] saf: 58 .ko accepted`、`loaded kernel.*` 40 条、
    RemapIRQ；`x86_64_init` 开头显式 `cli`，尾部 sti+IPI 才上线外部中断。
 2. 引导栈深度：组件图的 component-init 链路比旧硬编码 init 深（拓扑管理 +
    逐组件日志 + flanterm/serial 输出路径）。`start.S` 增加显式 64 KiB `__boot_stack`
-   （.bss），不再依赖 bootloader 提供的栈大小。
+   （.bss），不再依赖引导器提供的栈大小。
 3. latent ABI bug：`kernel/include/partition/mbrgpt.h` 的
    `GetPartitionStart/Size/End` 声明缺 `&`（定义是引用参数），此前因调用方被
    `--gc-sections` 回收而未暴露；`fs_fatfs` 组件引用 `IdentifyFat` 后链接期暴露。

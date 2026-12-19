@@ -13,7 +13,7 @@ SkylineSystem 是个单用户的业余内核。现有的只是架构层面的加
 | SMEP / SMAP | `enable_smep_smap()` | 有 |
 | NX（EFER.NXE） | CPUID 允许时打开 | 有 |
 | 用户态 W^X | ELF 装载时按 `p_flags` 收紧 | 有 |
-| KASLR | 由引导器随机化装载基址（`make kaslr-check` 把关） | 有 |
+| KASLR | 内核按 `-fPIE/-pie` 构建，SkylineBoot 支持 ELF64 `ET_DYN` 相对重定位，但当前加载 slide 恒为 0，随机化未启用（`make kaslr-check` 只查 `R_X86_64_32/32S` 绝对重定位） | 未启用 |
 | 用户指针校验 | `ua.cpp` 查 `MM_USER` 并卡住用户半区上界（早期 HHDM 别名穿透的洞已堵上） | 有 |
 | syscall 入口校验 | 越界或未注册的槽返回 `-ENOSYS` | 有（第 9 轮审计） |
 | 敏感操作的可信位 | kill/exec/跨进程 mmap 都要求 `IsTrusted` | 有 |

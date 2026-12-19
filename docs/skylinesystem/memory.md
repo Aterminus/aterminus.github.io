@@ -61,5 +61,5 @@ SLUB / SLAB（mem/heap）    小对象内核堆 kmalloc(16..1024B)
 ## 8. 安全状态
 
 - NX/W^X：CPUID 允许时置 EFER.NXE。ELF 装载完成后按 `p_flags` 收紧段权限（不可写的去掉 W，不可执行的加 NX）。NXE 没开的时候 NX 位是保留位，置上会吃 #PF。
-- KASLR 只归引导器管（`-fPIE/-pie`），内核侧没有逻辑。构建后 `make kaslr-check` 确认不残留 32 位绝对重定位。
+- KASLR 目前只做到了管线，还没真正随机化：内核按 `-fPIE/-pie` 构建，SkylineBoot 支持 ELF64 `ET_DYN` 的 `R_X86_64_RELATIVE` 重定位，但加载 slide 恒为 0，内核侧也没有逻辑。构建后 `make kaslr-check` 只确认不残留 `R_X86_64_32/32S` 绝对重定位。
 - SMEP 和 SMAP 开着。内核访问用户缓冲走 `ua.cpp` 的包装。

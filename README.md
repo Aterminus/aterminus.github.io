@@ -12,15 +12,16 @@ SkylineSystem 是一个从零写起的 x86_64 操作系统：启动路径、调�
 - **核心小而固定，其余做成可加载组件。** 驱动、文件系统和其他子系统都编译成组件 `.ko`，打进 `modules.saf`，通过带契约检查的 manifest 加载。
 - **用测量说话。** 把系统塞进 64 MiB 是一份带数字的优化账本；稳定性结论也都附带浸泡测试数据。
 
-目前包含：派生自 EEVDF 的调度器（带 PMU 进度反馈）、CPU 并行的窗口合成器、带桌面应用的安装器、PureDOOM 移植、DOS 虚拟机，以及 e1000 + lwIP 网络栈。
+目前包含：自研的 SkylineBoot 引导器（BIOS + UEFI，原生 SBP v1 与 Multiboot1/2）、派生自 EEVDF 的调度器（带 PMU 进度反馈）、CPU 并行的窗口合成器、带桌面应用的安装器、PureDOOM 移植、DOS 虚拟机，以及 e1000 + lwIP 网络栈。
 
 ## 文档
 
-文档放在 [`docs/`](docs/) 下，共 38 篇——架构笔记、设计台账、实测数据和调试报告，全部对着 `kernel/` 下的源码写，不从 changelog 抄。
+文档放在 [`docs/`](docs/) 下，共 39 篇——架构笔记、设计台账、实测数据和调试报告，全部对着 `kernel/`、`boot/`、`tools/` 下的源码写，不从 changelog 抄。
 
 - [文档索引](docs/README.md) —— 入口页，按子系统分组
 - [完整文档地图](docs/skylinesystem/README.md) —— 每篇文档对应哪些源码
 - [架构与启动流程](docs/skylinesystem/architecture.md) —— 想读内部实现，从这里开始
+- [SkylineBoot 引导器](docs/skylinesystem/skylineboot.md) —— BIOS/UEFI 引导链路、SBP v1 协议与镜像布局
 - [目标状态](docs/skylinesystem/goal-status.md) —— 目标、清单和还欠着的账
 
 ```text

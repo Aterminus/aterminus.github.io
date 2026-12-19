@@ -5,13 +5,14 @@
 
 仓库根目录的 [README.md](../README.md) 讲系统是什么、怎么编、怎么跑。这个目录往下钻一层：内部是怎么搭起来的，以及为什么这么搭。
 
-这里的每条结论都对过 `kernel/` 下的源码，不是抄来的文案。注释里写着 `v3 FIX` 的地方，是真的坏过一次，修到第三回才对。
+这里的每条结论都对过 `kernel/`、`boot/` 和 `tools/` 下的源码，不是抄来的文案。注释里写着 `v3 FIX` 的地方，是真的坏过一次，修到第三回才对。
 
 ## 文档地图
 
 | 文档 | 内容 | 对应源码 |
 |---|---|---|
-| [architecture.md](./architecture.md) | 分层、目录结构，从 Limine 到第一个 ELF 的启动顺序 | `kernel/src/arch/x86_64/init.cpp` |
+| [architecture.md](./architecture.md) | 分层、目录结构，从 SkylineBoot 到第一个 ELF 的启动顺序 | `boot/`、`kernel/src/arch/x86_64/init.cpp` |
+| [skylineboot.md](./skylineboot.md) | SkylineBoot 引导器：BIOS stage1/stage2 与 UEFI `BOOTX64.EFI`、SBP v1 协议、Multiboot1/2、配置与镜像构建、验证矩阵与已知边界 | `boot/`、`kernel/include/boot/skyboot.h`、`tools/mkfat.c`、`tools/mkbootdisk.c` |
 | [kernel-pagemap-lock-stall.md](./kernel-pagemap-lock-stall.md) | **回归修复**：CPU 0 卡在 sys_load 的 kernel_pagemap->vma_lock；地址解码、IRQ/抢占根因、KpmIrqGuard 修复与 churn/smoke/DOSVM 验证 | `kernel/src/arch/x86_64/vmm/vmm.cpp` |
 | [module-implementation-migration.md](./module-implementation-migration.md) | **实现文件 → .ko**：MCR manifest、跨 `.ko` 符号表、provider 优先的分级装载、4K 对齐、搬走的驱动/输入矩阵、验证 | `kernel/modules/mcr/`、`kernel/Makefile`、`governance.cpp` |
 | [kernel-dynlink.md](./kernel-dynlink.md) | **统一 DynModule + modules.saf**：Tier 1/Tier 2 合并，40 个组件 `.ko` + 18 个 demo `.ko` 打进一个 SAF，DLL 式注入/弹出/解析（`kernel.dynlink.v1`）、可信组件路径、`kernel.component.v1` 导出、dosvm `.ko`、兼容性与验证 | `kernel/include/kmod/kdll.h`、`kernel/src/arch/x86_64/kmod/kdll.cpp`、`saf.cpp`、`kernel/Makefile`（构建期生成 `.kout` 导出表） |

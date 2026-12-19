@@ -7,7 +7,7 @@
 
 ## 1. 启动
 
-CPU 通过 Limine 的多处理器协议枚举。BSP 负责把 AP 拉起来。
+CPU 通过 SkylineBoot 的 SBP v1 多处理器表枚举：引导器把 AP 停泊在物理 `0x7000` 的 trampoline，交接 `skyboot_mp_response`；BSP 进 `smp_init()` 后给每个 `skyboot_mp_info.goto_address` 填上 `smp_cpu_init` 再放行。
 
 ```text
 smp_init()  (在 BSP 上)

@@ -40,7 +40,7 @@ WSL 的 QEMU 8.2 和 Windows 的 QEMU 10.1 都一样；`-m 1G/2G/4G`、`-smp 2/4
 double/triple fault → QEMU 带 `--no-shutdown` 时直接停机，看起来就是"卡死
 且无输出"。
 
-也就是说：PMM 把 bootloader 自己页表占用的物理页当成空闲页发了出去。
+也就是说：PMM 把引导器自己页表占用的物理页当成空闲页发了出去。
 
 ## 走过的弯路（记录以免重犯）
 
@@ -50,27 +50,31 @@ double/triple fault → QEMU 带 `--no-shutdown` 时直接停机，看起来就�
    `0x7DA7C000..0x7FA7C000`，与 `0x74000` 无交集 → 否掉。
 4. 怀疑 RSP 落在该页（启动栈被清零）：RSP 在 `0xFFFF80007FF81EE8` → 否掉。
 5. 尝试精确遍历 CR3、把页表页逐页标为已用 —— 直接 `#PF`：
-   `CR2 == CR3 == 0x7FF71000`。原因是 bootloader 的页表页所在物理内存
+   `CR2 == CR3 == 0x7FF71000`。原因是引导器的页表页所在物理内存
    并没有被映射进当前地址空间（CPU 用物理地址走页表，不需要映射），
    软件无法读取，此路不通。
 
 ## 修复
 
-在 `PMM::Init()` 里把 memmap 中 `LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE`
-的整段标记为已分配：
+在 `PMM::Init()` 里把 memmap 中 `SKYBOOT_MEMMAP_BOOTLOADER_RECLAIMABLE`
+的整段标记为已分配（源码里现在的名字是 `skyboot_*`，逻辑同上）：
 
 ```cpp
 static void reserve_bootloader_memory() {
+    uint64_t reserved = 0;
     for (uint64_t i = 0; i < pmm_memmap->entry_count; i++) {
-        struct limine_memmap_entry* e = pmm_memmap->entries[i];
-        if (e->type != LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE) continue;
+        struct skyboot_memmap_entry* e = pmm_memmap->entries[i];
+        if (e->type != SKYBOOT_MEMMAP_BOOTLOADER_RECLAIMABLE) continue;
         if (e->length == 0) continue;
         uint64_t first = e->base >> 12;
         uint64_t count = (e->length + PAGE_SIZE - 1) >> 12;
         if (first >= pmm_bitmap_pages) continue;
         if (count > pmm_bitmap_pages - first) count = pmm_bitmap_pages - first;
         mark_allocated(first, count);
+        reserved += count;
     }
+    kinfoln("PMM: reserved %llu bootloader pages (%llu KB) as used",
+            (unsigned long long)reserved, (unsigned long long)(reserved * 4));
 }
 ```
 
