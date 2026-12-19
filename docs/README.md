@@ -3,7 +3,7 @@
 
 # SkylineSystem 文档
 
-这里是 39 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
+这里是 40 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
 
 **从这里开始读：**[文档地图](skylinesystem/README.md) ·
 [架构与启动流程](skylinesystem/architecture.md) ·
@@ -22,7 +22,7 @@
 | [SkylineBoot 引导器](skylinesystem/skylineboot.md) | BIOS/UEFI 两套引导链路、SBP v1 协议、`/boot/skyboot.cfg`、ISO/HDD 镜像布局与已知边界。 |
 | [内核组件构建说明](skylinesystem/kernel-build.md) | 三条构建流水线：Tier 0 核心、40 个 component `.ko`、`modules.saf` 打包，以及新增组件的步骤。 |
 
-## 内核结构与模块（6）
+## 内核结构与模块（7）
 
 | 文档 | 内容 |
 |---|---|
@@ -30,6 +30,7 @@
 | [内核模块机制（kmod）](skylinesystem/kernel-modules.md) | 私有契约型模块 ABI：manifest、ET_REL 装载、能力治理、事务化加载与热替换。 |
 | [统一 DynModule 动态链接层](skylinesystem/kernel-dynlink.md) | Tier 1/2 合并为 kdll + `modules.saf`：注入、弹出、符号解析与可信组件路径。 |
 | [实现文件迁入 .ko](skylinesystem/module-implementation-migration.md) | 把组件实现从内核镜像搬进独立 `.ko`：符号表、4K 对齐、驱动矩阵与验证。 |
+| [SSFL：内核之外的 Linux 系统调用兼容层](skylinesystem/ssfl-linux.md) | 独立仓库里的纯模块兼容层：239 个动态直连槽、511 网关、VFS/time/ext4 契约与 QEMU 探针验证。 |
 | [动态链接（共享 lib）实施方案](skylinesystem/dynamic-linking-plan.md) | 共享库动态链接的实施方案与进度：加载器、重定位、符号可见性、分阶段落地。 |
 | [客户端动态链接：当前卡点与下一步](skylinesystem/dynamic-clients-plan.md) | 为什么客户端不能用 `-pie`，以及把动态链接推进到用户态程序的下一步。 |
 

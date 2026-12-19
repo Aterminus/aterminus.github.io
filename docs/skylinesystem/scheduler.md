@@ -179,7 +179,15 @@ eff_quantum = (base × fused_mult >> 10) + adj
 
 `sched_bench` 以前只有模型路径。挡住它的真内核挂死——bootstrap init 直接调 `Yield`、早期 `PIT::Sleep`、init 忙等饿死同核线程——都定位并绕开了：专用线程、init 不等、包装器最后才拉网络。
 
-## 9. 常量
+## 9. 空闲线程入口先关中断
+
+桌面门禁里 Explorer 退出时偶发 `STALL WATCHDOG`，锁地址落在每核文件缓存内部，日志先出现 `Yield under spinlock`。顺着调用栈看，持锁的是空闲线程：`sched_idle()` 里调用 `file_cache_idle_handler_hook(cpu->file_cache)`，它先拿 `s->lock`，再走文件缓存空闲回收。
+
+`NewKernelThreadEx` 创建内核线程时把初始 `thread->ctx.rflags` 设成 `0x202`，IF 是开的。`sched_idle()` 的函数体只在循环末尾用 `sti; hlt; cli` 开一次中断，首轮进入时中断仍然开着。桌面和 Explorer 一直有可运行任务，CPU 0 的空闲线程进循环后可能在持 `s->lock` 期间被定时器抢占切走，长期排不回来，这把锁就留在被挂起的栈上。别的 CPU 一碰同一个每核缓存锁，就关中断自旋等一把不会释放的锁，最后触发停滞看门狗；CPU 级的 `held_lock_depth` 也残留成 1，后续每次 `Yield` 都重复打印警告。
+
+修法是在 `sched_idle()` 开头补一条 `cli`，让入口状态和循环内部假设一致：中断只在 `hlt` 那一条指令期间打开。改完后用 SSFL 探针跑桌面负载，串口日志里 `Yield under spinlock` 和 `STALL WATCHDOG` 都是 0 次，`qemu_smoke.sh` 的 44 模块桌面启动也通过。
+
+## 10. 常量
 
 | 常量 | 值 | 含义 |
 |---|---|---|
