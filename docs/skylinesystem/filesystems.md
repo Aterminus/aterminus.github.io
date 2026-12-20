@@ -42,6 +42,7 @@ NVMe / AHCI / USB MSC（ATA/ATAPI/RAM disk 未注册）
 核心覆盖范围：
 
 - 超级块与块组描述符的 32 位/64 位字段解析，块大小、inode 大小、每组块数、位图位置都按卷上实际值算；格式化器写入 64 字节组描述符和完整功能位，支持多个块组，每组备份超级块和组描述符。
+- 默认启用 `metadata_csum`（`RO_COMPAT_METADATA_CSUM`，`0x400`）和 `CSUM_SEED`（`INCOMPAT_CSUM_SEED`，`0x2000`）。CRC32C 用 ext4 的位运算多项式 `0x82F63B78`、不做最终异或；超级块校验和写偏移 1020，组描述符校验和取 16 位写 `0x1E` 并在计算时置零，块位图与 inode 位图校验和按高低 16 位分存组描述符，inode 校验覆盖完整 inode 并根据 `i_extra_isize` 决定是否写高 16 位（e2tools 这类只写低 16 位的 inode 也能读），目录块末尾有 12 字节校验尾，外部 extent 节点末尾有 4 字节校验尾。挂载时核对超级块、组描述符、已初始化组的位图和根 inode，运行时经超级块/组描述符同步、位图更新和 inode 写入路径重算校验和，校验失败返回 I/O 错误。未开 `metadata_csum` 的旧卷仍按旧路径兼容，不做这套校验。
 - 位图按块组分配、回收，文件写完后同步 inode 的块计数、512 字节扇区计数和大小；`skyext4_stats()` 除几何信息外还返回 `desc_size`、三个功能位字段和只读状态。
 - extent 树深度 0/1/2 的查找、插入、叶分裂和根扩展，连续写会合并成一个 extent：连续写 300 个块只占 300 个数据块；1361 个互不相邻的 extent 会形成深度 2 的树（8 个叶块加 1 个索引块）。经典直接块/单级/双级/三级间接块仍可只读和释放。
 - 线性目录项和 dx root/leaf 目录扫描，目录项追加、目录块扩容、递归建目录、`unlink`、`rmdir`；目录删除后回收数据块并维护父目录链接计数。
@@ -50,11 +51,11 @@ NVMe / AHCI / USB MSC（ATA/ATAPI/RAM disk 未注册）
 - `truncate` 支持任意收缩和增长，收缩回收不再使用的 extent/间接块，增长用稀疏洞补齐；稀疏写跳过未写区间，读洞返回全零，`seek` 可以越过文件末尾。
 - `chmod`、`chown`、`utimens` 更新权限、属主和 atime/mtime/ctime，时间戳使用 ext4 的 64 位秒字段，`SKY_EXT4_TIME_NOW` 哨兵取当前时钟；新建和修改路径都会写入时间戳。
 - 挂载时清掉 `INCOMPAT_RECOVER` 标志并把 `s_state` 置为 1，卸载时写回超级块、组描述符和两份位图。
-- `skyext4_format(dev, blocks)` 是原创的格式化器，只给宿主测试和镜像冒烟用，不参与正常启动路径。当前格式化器固定 4096 字节块、256 字节 inode，最多 64 个块组。
+- `skyext4_format(dev, blocks)` 是原创的格式化器，只给宿主测试和镜像冒烟用，不参与正常启动路径。当前格式化器固定 4096 字节块、256 字节 inode，最多 64 个块组；总块数至少 64 且要求是 8 的倍数，否则块位图末尾那半个字节的有效位会被 e2fsck 当成填充区。格式化默认写 `metadata_csum` 与 `CSUM_SEED`，主/备份超级块、组描述符、两份位图、根 inode 和根目录尾都带校验和。
 
 内核适配层 `ext4_api.cpp` 维护 16 个设备上下文槽位，向 `HMapS_MP` 注册 `FS_EXT4` 挂载点，提供 `ext4_kernel_init/umount`、`mount_point_stats`、`fopen2/fclose/...` 和 `IdentifyExtx` 探测入口。新增的 `ext4_stat/truncate/unlink/rmdir/rename/link/symlink/readlink/chmod/chown/utimens/set_clock` 全部用 `SkyFsLock g_skyext4_lock` 包住，并把核心返回的正 errno 转成负 errno。
 
-当前边界：没有实现 `metadata_csum`，校验真实镜像和 CI 建卷时使用 `mkfs.ext4 -O ^metadata_csum`；日志重放不在核心范围内。宿主测试已用 `e2fsck -fn` 检查格式化器生成的镜像。
+当前边界：日志重放不在核心范围内；旧的无 `metadata_csum` 卷继续兼容。分配器目前跳过带 `BG_INODE_UNINIT`/`BG_BLOCK_UNINIT` 标志的块组，只用已初始化块组。真实 `mkfs.ext4` 镜像由 CI 的宿主联调步骤创建并做 `e2fsck -fn` 交叉校验；开发机这边用自带格式化器加 e2fsck 覆盖，并用 e2tools 灌盘验证内核挂载和桌面启动。
 
 ### 2.2 SkyFAT 原创实现
 
@@ -130,15 +131,15 @@ int32_t file_cache_writeback_callback(const uint8_t *key, uint32_t key_len,
 
 ## 6. 测试与验证
 
-- 宿主套件：`tests/fs/ext4_test.cpp` 覆盖 2048 块和 33000 块两种临时卷，包含深度 2 extent 树（1361 个不连续 extent 形成 8 个叶块加 1 个索引块）、300 块连续写合并、33000 块双块组与 64 字节组描述符、70000 字节跨 extent 读写、180 个目录项、稀疏写与洞读、`truncate` 收缩回收、`chmod`/`chown`/`utimens`、硬链接、符号链接、`rename` 与卸载重挂。`tests/fs/fat_test.cpp` 对 FAT12（4096 扇区）、FAT16（10000 扇区）、FAT32（70000 扇区）各跑基础读写和现代路径：UTF-8 目录、混合大小写与 emoji 长文件名、`PREFIX~N` 短名冲突、只读属性阻塞、时间戳、文件与目录重命名和 `..` 更新、跨簇 40 个 LFN 长名目录、重挂载持久化、FAT32 FSInfo/备份引导同步、损坏注入修复以及只读挂载拒绝写入。命令：`cd tests && make -B skyfs && ./bin/skyext4_test && ./bin/skyfat_test`，输出 `SKYEXT4 HOST TEST PASS`、`SKYFAT HOST TEST PASS`。
-- 外部工具校验：`skyext4_format()` 生成的镜像经 `e2fsck -fn` 检查；用独立格式化程序分别生成 FAT12（4096 扇区）、FAT16（10000 扇区）、FAT32（70000 扇区）镜像，写入含中文长文件名、重命名和截断后的内容后，`fsck.vfat -n -v` 三种卷的退出码都是 0。
-- 真实镜像冒烟：`tests/fs/ext4_image_check.cpp` 在 `disk.img` 副本上执行挂载、读文件、写文件，确认原创核心能解析真实的 ext4 布局。
-- 内核构建：`make kernel -j4` 通过；`fs_ext4.ko` 能解析出 `ext4_kernel_init`、目录、元数据和探测符号，`fs_fatfs.ko` 能解析出 `fatfs_kernel_init`、`fatfs_stat`、`fatfs_check` 和 `IdentifyFat`；`make -C kernel SS_BUILD_DIR="$PWD" modules-check` 全部 `[OK]`；`make SkylineSystem-x86_64.iso -j2` 构建成功；`sh res/scripts/test/qemu_smoke.sh --wait 180 --disk disk.img` 以 `qemu-smoke: PASS` 结束（249 个内核导出、43/44 个启动模块就绪、无停滞看门狗/异常/恐慌）。
-- 持续集成：`.github/workflows/ci.yml` 的 `host-suites` 作业已加入 `make -B skyfs && ./bin/skyext4_test && ./bin/skyfat_test`，`kernel-build` 作业的全量构建、模块门禁和 QEMU 冒烟覆盖内核侧改动；`spdx` 作业的 `tools/bin/check_spdx` 报告 1495/1495 个文件全覆盖。
+- 宿主套件：`tests/fs/ext4_test.cpp` 覆盖 2048 块和 33000 块两种临时卷，包含深度 2 extent 树（1361 个不连续 extent 形成 8 个叶块加 1 个索引块）、300 块连续写合并、33000 块双块组与 64 字节组描述符、70000 字节跨 extent 读写、180 个目录项、稀疏写与洞读、`truncate` 收缩回收、`chmod`/`chown`/`utimens`、硬链接、符号链接、`rename` 与卸载重挂。`metadata_csum` 专测会检查格式化后的功能位、挂载与写入后各类校验和是否自洽、截断后 extent 元数据块是否同步计入 `i_blocks`，并逐项篡改超级块、组描述符、块位图、inode、目录尾和 extent 叶校验和确认挂载或读取直接拒绝；完整负载、深度 2 树和部分截断场景都调用 `e2fsck -fn` 检查，退出码 0。设置 `SKYEXT4_REAL_IMAGE` 时再跑真实镜像分支。`tests/fs/fat_test.cpp` 对 FAT12（4096 扇区）、FAT16（10000 扇区）、FAT32（70000 扇区）各跑基础读写和现代路径：UTF-8 目录、混合大小写与 emoji 长文件名、`PREFIX~N` 短名冲突、只读属性阻塞、时间戳、文件与目录重命名和 `..` 更新、跨簇 40 个 LFN 长名目录、重挂载持久化、FAT32 FSInfo/备份引导同步、损坏注入修复以及只读挂载拒绝写入。命令：`cd tests && make -B skyfs && ./bin/skyext4_test && ./bin/skyfat_test`，输出 `SKYEXT4 HOST TEST PASS`、`SKYFAT HOST TEST PASS`。
+- 外部工具校验：`skyext4_format()` 生成的镜像（默认带 `metadata_csum`）经 `e2fsck -fn` 检查通过；另把格式化出的 256 MiB 镜像用 e2tools 灌入桌面程序后再跑 `e2fsck -fn`，输出干净。用独立格式化程序分别生成 FAT12（4096 扇区）、FAT16（10000 扇区）、FAT32（70000 扇区）镜像，写入含中文长文件名、重命名和截断后的内容后，`fsck.vfat -n -v` 三种卷的退出码都是 0。
+- 真实镜像联调：`tests/fs/ext4_test.cpp` 里的 `real_image_test()` 读取 `SKYEXT4_REAL_IMAGE` 环境变量。CI 用 `mkfs.ext4 -O metadata_csum` 创建 64 MiB 镜像并先跑一次 `e2fsck -fn`，测试挂载后确认 `metadata_csum` 功能位、遍历根目录找到 `lost+found`、新建并写入 9000 字节文件、建目录、重命名、读回、删除，最后卸载再由 `e2fsck -fn` 收尾。
+- 内核构建：`make kernel -j4` 通过；`fs_ext4.ko` 能解析出 `ext4_kernel_init`、目录、元数据和探测符号，`fs_fatfs.ko` 能解析出 `fatfs_kernel_init`、`fatfs_stat`、`fatfs_check` 和 `IdentifyFat`；`make -C kernel SS_BUILD_DIR="$PWD" modules-check` 全部 `[OK]`；`make -C lib -j2`、`make -C programs -j2` 和 `make SkylineSystem-x86_64.iso -j2` 构建成功；用 SkyExt4 格式化的 256 MiB `metadata_csum` 镜像灌入程序后，`sh res/scripts/test/qemu_smoke.sh --wait 180 --disk ...` 以 `qemu-smoke: PASS` 结束（249 个内核导出、43/44 个启动模块就绪、桌面就绪，无停滞看门狗/异常/恐慌）。
+- 持续集成：`.github/workflows/ci.yml` 的 `host-suites` 作业安装 `e2fsprogs`，先跑 `make -B skyfs && ./bin/skyext4_test && ./bin/skyfat_test`，再用 `mkfs.ext4 -O metadata_csum` 生成真实镜像并带 `SKYEXT4_REAL_IMAGE` 重跑 `skyext4_test`，前后各做一次 `e2fsck -fn`；`kernel-build` 作业的 `disk.img` 也改用 `mkfs.ext4 -q -F -O metadata_csum` 创建，后续 `make -C programs`、模块门禁和 QEMU 冒烟都在带 `metadata_csum` 的卷上跑；`spdx` 作业的 `tools/bin/check_spdx` 报告 1495/1495 个文件全覆盖。
 
 ## 7. 当前状态
 
-- SkyExt4 和 SAF 能用：`/mp/` 能挂载并加载 `desktop.elf`、`hw.elf`，读写路径通过宿主测试、`e2fsck` 外部检查和真实镜像冒烟；现代元数据、extent 深度 2、稀疏文件和目录操作已同步到内核适配层。
+- SkyExt4 和 SAF 能用：`/mp/` 能挂载并加载 `desktop.elf`、`hw.elf`，读写路径通过宿主测试、`e2fsck` 外部检查和真实镜像联调；`metadata_csum` 的超级块/组描述符/位图/inode/目录尾/extent 尾校验已默认开启，旧卷兼容，现代元数据、extent 深度 2、稀疏文件和目录操作已同步到内核适配层。
 - SkyFAT 已接入 VFS 挂载层并注册 `FS_FATFS`，核心读写和现代目录/元数据/检查接口通过 FAT12/16/32 宿主测试与 `fsck.vfat` 外部检查；`sys_mkdir`/`sys_readdir` 还没放开到 FAT 挂载点。
 - lwIP 接上了（e1000 82574L 加 DHCP/ICMP ping/TCP，经 `NetStackInit` 较晚拉起），见 [network.md](network.md)。
 - 分区层在休眠。`USE_VIRT_IMAGE` 让分区管理器跳过偏移计算，ext4 直接读裸 LBA；MBR/GPT 解析有，但没生效。
