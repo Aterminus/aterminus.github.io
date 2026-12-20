@@ -874,3 +874,15 @@
 - 内核缺陷修复：`VMM::Fork` 和 `CleanPM` 里的 `HIGHER_HALF(0)` 因 `decltype(0)` 截成 32 位，导致“地址大于等于内核半区起点”的判断对所有用户 VMA 恒为真、子进程页表没复制用户映射，fork 后第一条指令就缺页；改用 64 位 `hhdm_offset` 比较。`InternalAlloc` 同步改成 `HIGHER_HALF((uint64_t)0)`。
 - 验证：QEMU 探针通过；桌面冒烟 `SMOKE=0`，`44 requested, 44 ready, 0 failed`，`248 kernel exports`（本机 GCC 16 构建多一个编译器辅助符号，为 249），kmod selftest 14/14，无 stall/panic；宿主 `slub`、`fc`、`sched`、`pmu`、`kprintf_fuzz`、`alloc`、`skyext4`、`skyfat`、`stdc`、`kmod` 和 `kmod-asan` 均通过。本地 WSL 的 `ci.sh` 在 `sched` 阶段因 280 秒超时没有跑完，`golden.sh` 同样没在本地收尾，以 GitHub runner 结果为准。
 - 边界：FAT 自动分派仅在代码路径和宿主测试中覆盖，QEMU 测试盘仍是 ext4；仓库里还没有可自举的极简 Linux GCC 二进制和配套驱动脚本，当前只验证了主机 GCC 编出的 freestanding Linux ABI 探针。
+
+
+---
+
+### 第 39 轮：进程描述符 eco 编号与按 eco 路由系统调用
+
+- `proc_t` 增加 `uint32_t eco` 字段，默认 0；`ForkProcess` 复制父进程的 `eco`，`sys_load` 创建的新进程继承调用者的 `eco`。`eco=0` 按 Skyline 原生 `syscall_lists[]` 索引路由，`eco=1` 按 Linux 兼容索引路由。
+- 内核 dispatch：`syscall_handler` 先检查用户 RIP，再读取当前进程 `eco`；非 0 时调用 `KmodEcoDispatch(eco, frame)`，0 时保留原固定槽/动态槽治理分派。新增通用的 eco 注册表（`KmodEcoRegister`/`KmodEcoAvailable`/`KmodEcoDispatch`/`KmodEcoUnregisterModule`），绑定关系记录模块所有权，分派期间持有模块 epoch，模块回退/撤销导出时自动解绑；新导出 `KmodEcoRegister` 走 `kernel.eco.v1` 契约。固定保留槽 33 新增 `SYSCALL_ECO`：`a0=0` GET，`a0=1` SET，`a0=2` QUERY；`KmodSyscallContractCount()` 仍为 32。
+- SSFL：新增 `ssfl_eco_dispatch`，直接读取 `syscall_frame_t::rax` 作为 Linux 调用号；模块 init 时注册 eco=1，ready 日志增加 `eco=1`。原有 239 个动态直连槽和 511 网关保持不变，未切 eco 的进程仍可调用；`include/ssfl_linux.h` 增加 `ssfl_eco_get`/`ssfl_eco_set` 和 eco 常量；lib 增加 `sys_eco_get`/`sys_eco_set`。eco=1 为单向切换，切过去后 33 号按 Linux `dup2` 解释，当前没有切回 0 的入口。
+- 探针：64 项扩到 66 项，新增未注册 eco 目标拒绝检查，以及子进程切到 eco=1 后直接调用 Linux 低号 `getpid`/`fork`/`wait4`/`exit`、孙进程继承 eco=1 的检查。QEMU 实测 `PROBE_SUMMARY passed=66`、`PROBE_FAILED=0`、`PROBE_PASS`。
+- 验证：`qemu_smoke.sh` PASS（`249/250 kernel exports`，本机 GCC 16 构建为 250，干净 CI 预期 249；43/44 启动模块、kmod selftest 14/14、桌面就绪、无 stall/panic）；`make -C kernel modules-check` 全部 `[OK]`；SPDX 检查 `1496/1496` 通过；`kmod_test` 与 `kmod_test_asan` 均 `PASS 7/7`（含新增 eco 注册/分派/撤销用例）；GCC `-fanalyzer` 静态分析无告警。
+- 边界：eco 编号当前只有 0（原生）与 1（Linux 兼容），注册表上限 16；eco=1 没有回退到 0 的入口；仓库仍没有可自举的极简 Linux GCC 二进制，探针在 eco=0 启动后通过子进程切换验证新路由。
