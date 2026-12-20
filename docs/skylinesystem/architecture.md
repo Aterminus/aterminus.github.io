@@ -18,7 +18,7 @@
 │  ├─ 内存    vmm/ mem/  4 级分页（5 级桩），PMM、SLUB、VMA       │
 │  ├─ 并发    smp/  per-CPU、AP 唤醒、IPI                         │
 │  ├─ 中断    interrupt/  GDT/IDT/ISR，LAPIC/IOAPIC/PIC          │
-│  ├─ 文件    fs/  VFS（fd/fc），SAF、lwext4、FAT（桩）           │
+│  ├─ 文件    fs/  VFS（fd/fc），SAF、SkyExt4、SkyFAT             │
 │  ├─ 驱动    drivers/  NVMe/AHCI、USB（xHCI）、PS/2、FB         │
 │  ├─ 网络    net/  e1000 82574L + lwIP 已接通（DHCP/ping/TCP）   │
 │  └─ 数据结构 klib/algorithm/ ART、RBTree、hashmap（改编）       │
@@ -42,7 +42,7 @@
 | `kernel/src/klib/` | Tier 0 内核库：kprintf、串口、stallwatch、字符串、ART、hashmap、rbtree、队列 |
 | `kernel/src/elf/` | Tier 0 用户 ELF 动态链接器（`elf_dyn.cpp`） |
 | `kernel/src/flanterm/ print/` | Tier 0 控制台和打印后端 |
-| `kernel/modules/common/` | 全架构共享实现：`acpi/`、`drivers/`、`fs/`（VFS/SAF/FAT/ext4）、`net/`（lwIP）、`partition/`、`smbios/`；经 `kernel.component.v1` 导出给组件 `.ko` |
+| `kernel/modules/common/` | 全架构共享实现：`acpi/`、`drivers/`、`fs/`（VFS/SAF/原创 skyext4/skyfat）、`net/`（lwIP）、`partition/`、`smbios/`；经 `kernel.component.v1` 导出给组件 `.ko` |
 | `kernel/modules/<arch>/` | 架构实现加 `components/`（分类的 KCOMPONENT 壳 → 独立 `.ko`）、`dev/`（PCI）、`drivers/`（HPET）、`lapic/ ioapic/ pit/ rtc/ smp/`、`syscall/` |
 | `kernel/modules/loadable/` | 18 个可重定位 `.ko` 示例/扩展，打进 modules.saf |
 | `kernel/include/` | 共享头：Tier 0 契约、kmod ABI、组件接口 |
@@ -51,7 +51,7 @@
 | `ablib/` | 手写热路径 libc 原语（memcpy/memset，AVX/AVX2 分派） |
 | `res/scripts/` | QEMU 启动脚本（Linux / WSL / Windows）；`res/skyboot.cfg` 是 SkylineBoot 的默认配置 |
 
-`lwext4`、`fatfs`、`lwip`、`flanterm`、`stb_truetype` 是第三方移植，不是原创。lwIP 是真接通的：e1000 驱动加 DHCP、ICMP ping、TCP，见 [docs/network.md](network.md)。
+`lwip`、`flanterm`、`stb_truetype` 和 SAF 归档格式是第三方移植，不是原创；SkyExt4 与 SkyFAT 是本仓库重写的原创实现，旧的 lwext4 和 FatFs 目录已经删除。lwIP 是真接通的：e1000 驱动加 DHCP、ICMP ping、TCP，见 [docs/network.md](network.md)。
 
 ## 3. 启动顺序
 
@@ -110,8 +110,8 @@ PrintFSERIAL=1 → sys_sysinfo_init() → sti
 ## 4. 地址空间与安全
 
 - 内核从 `skyboot_info->hhdm_offset` 拿 HHDM 偏移（SkylineBoot 当前固定传 `0xffff888000000000`）；早期启动打 `HHDM OFFSET`。
-- 内核按 `-fPIE/-pie` 构建，SkylineBoot 实现了 ELF64 `ET_DYN` 的相对重定位，但 `elf64_load_native()` 的 slide 目前恒为 0，KASLR 还没真正启用；内核自己也没有随机化逻辑。构建完后 `cd kernel && make kaslr-check` 只确认没留下 32 位绝对重定位。
-- 用户态和内核地址空间分开。`enable_smep_smap()` 开 SMEP 和 SMAP（内核访问用户页要显式开关），CPUID 允许的地方设 EFER.NXE。
+- 内核在 Release 构建下用 GCC `-fPIE -fno-plt -mcmodel=large` 编译、GNU ld `-pie -Bsymbolic` 链接。SkylineBoot 处理 `R_X86_64_RELATIVE`、`R_X86_64_64`、`R_X86_64_GLOB_DAT` 重定位，并从 2 MiB×256 个槽位里随机挑一个 slide；QEMU 实机日志里出现过 `slide=0x7e00000`。`make kaslr-check` 仍用来确认没有残留 32 位绝对重定位。
+- 用户态和内核地址空间分开。`enable_smep_smap()` 开 SMEP 和 SMAP（内核访问用户页要显式开关），CPUID 允许的地方设 EFER.NXE；`safe.cpp` 在早期置 `CR0.WP` 让只读页对内核态也生效，CPUID.7.0:ECX bit 2 置位时再开 `CR4.UMIP`。内核只读段和 NX 段按页表权限映射。
 - 用户态 W^X 在 ELF 加载后按段的 `p_flags` 执行：不可写段去掉 W，不可执行段加 NX。
 - `ua.cpp` 里的用户/内核拷贝校验 MM_USER 和 4 级用户半区上界。在那之前用户态能经 HHDM 别名读写任意物理内存；这个口子堵死了。
 - 权限模型直说：没有 uid/gid，没有权限位，没有 chmod/access。这是单用户系统，敏感操作走进程级信任位 `IsTrusted`（kill、exec、跨进程 mmap）。见 [fc-semantics.md](fc-semantics.md) 和 [syscall.md](syscall.md)。

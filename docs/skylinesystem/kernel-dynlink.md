@@ -43,9 +43,9 @@
 Tier0 内核镜像
   ├─ 固定机制：boot/IDT/PMM/VMM/SLAB/SLAB-klib/kmod loader...
   ├─ 未迁共享实现库：ACPI/APIC/SMP/time/PCI/dev/FS/net/sched/syscall...
-  ├─ 已迁实现：AHCI/NVMe/xHCI+USB/PS2 键鼠/e1000+lwIP 胶水/ext4(lwext4)/
+  ├─ 已迁实现：AHCI/NVMe/xHCI+USB/PS2 键鼠/e1000+lwIP 胶水/SkyExt4、SkyFAT/
   │             syscall.{file,proc,time,mem,random,dev,info}、display.fb、
-  │             dev.core、block.core、fatfs、lwIP 协议栈、file-cache core、ACPI、RTC、
+  │             dev.core、block.core、lwIP 协议栈、file-cache core、ACPI、RTC、
   │             fd_manager core、HPET、LAPIC/IOAPIC、sched_bench
   └─ .kout 导出：260 symbols
         - kernel.mem/log/sync/klib/algo/epoch/time/dynlink...

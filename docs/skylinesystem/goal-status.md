@@ -19,7 +19,7 @@
 | — | fsync 生产化 | fclose + 进程退出时隐式刷脏页 |
 | — | 睡眠/定时轮复活 | PIT::Sleep 双模式（调度器就绪 → 真睡） |
 | — | RX 突发可观测 | rx_burst_avg（DPDK 指标） |
-| — | 静态分析 | clang --analyze 扫 9 个文件 + 2 处防御修复（fc LRU 双推进 + rbtree 兄弟守卫） |
+| — | 静态分析 | GCC `-fanalyzer` 扫描 8 个核心文件（`res/scripts/test/analyze.sh`），CI 以无 `-Wanalyzer-` 告警为准；早先 clang --analyze 的 2 处防御修复仍保留 |
 
 ## A. e1000 驱动 —— 完成
 
@@ -861,3 +861,16 @@
   内存优化、桌面 Setup 里仍指向旧引导器/旧 ISO 布局的段落。
 - 边界：KASLR slide 仍为 0；只支持 x86_64；UEFI 只测过 OVMF，未处理 Secure Boot；
   真机未测；Multiboot 只用自写 ELF32 测试内核验证，没接 GRUB；`resolution` 配置未生效。
+
+
+---
+
+### 第 38 轮：GCC 工具链、KASLR 与安全特性、SSFL 136 项与自动文件系统分派
+
+- 工具链：CI、内核、模块、引导器和宿主测试统一用 GCC/GNU binutils。内核 Release 用 `-fPIE -fno-plt -mcmodel=large -pie`，模块用 `-fno-pic -fno-pie -mcmodel=large` 并由 GNU `ld -r` 链接；引导器用 `gcc`、GNU `ld`、`objcopy`、`x86_64-w64-mingw32-ld`、`nasm`。静态分析门禁改为 `g++ -fanalyzer -fsyntax-only`，`tests/Makefile` 去掉 clang++ 回退；`tests/kmod/elf_loader_test.cpp` 的旧字段 `man.requires` 改成 `man.contract_requires`。
+- KASLR 与安全：SkylineBoot 对 `ET_DYN` 内核在 512 MiB 窗口里按 2 MiB×256 槽位随机选 slide，处理 `R_X86_64_RELATIVE`、`R_X86_64_64`、`R_X86_64_GLOB_DAT`；QEMU 实测日志 `slide=0x7e00000`。内核补 `CR0.WP` 和按 CPUID 开启的 `CR4.UMIP`，保留 SMEP/SMAP/NX/W^X。第 37 轮里“slide 仍为 0”的边界从本轮起作废。
+- 文件系统：SkyExt4 和 SkyFAT 均为原创实现，旧的 lwext4/FatFs 源码已删除；SkyExt4 默认 `metadata_csum`/`CSUM_SEED`、extent、稀疏写、链接和目录操作；SkyFAT 支持 FAT12/16/32、VFAT 长名、FSInfo、时间戳和一致性检查。
+- SSFL：VFS 按挂载点 `fstype` 在 SkyExt4 与 SkyFAT 后端之间自动分派；`stat`/`statx` 读取真实 inode、链接数、模式、大小、属主和时间；新增 `statx`、`openat2`、`pipe/pipe2`、`unlink/rmdir/rename/link/symlink/truncate/chmod/chown/utimensat`、`mremap`、`clone`、`execve` 等分支，`implemented=136`。`pipe2` 有 8 条 4 KiB 环形管道，支持非阻塞、EOF 和 `-EPIPE`；文件 `mmap` 预读入匿名页，暂不写回；`execve` 复用内核 `sys_load`/`sys_launch` 并受 `caller->IsTrusted` 约束。探针 64 项全过：`PROBE_SUMMARY passed=64`、`PROBE_FAILED=0`、`PROBE_PASS`。
+- 内核缺陷修复：`VMM::Fork` 和 `CleanPM` 里的 `HIGHER_HALF(0)` 因 `decltype(0)` 截成 32 位，导致“地址大于等于内核半区起点”的判断对所有用户 VMA 恒为真、子进程页表没复制用户映射，fork 后第一条指令就缺页；改用 64 位 `hhdm_offset` 比较。`InternalAlloc` 同步改成 `HIGHER_HALF((uint64_t)0)`。
+- 验证：QEMU 探针通过；桌面冒烟 `SMOKE=0`，`44 requested, 44 ready, 0 failed`，`249 kernel exports`，kmod selftest 14/14，无 stall/panic；宿主 `slub`、`fc`、`sched`、`pmu`、`kprintf_fuzz`、`alloc`、`skyext4`、`skyfat`、`stdc`、`kmod` 和 `kmod-asan` 均通过。本地 WSL 的 `ci.sh` 在 `sched` 阶段因 280 秒超时没有跑完，`golden.sh` 同样没在本地收尾，以 GitHub runner 结果为准。
+- 边界：FAT 自动分派仅在代码路径和宿主测试中覆盖，QEMU 测试盘仍是 ext4；仓库里还没有可自举的极简 Linux GCC 二进制和配套驱动脚本，当前只验证了主机 GCC 编出的 freestanding Linux ABI 探针。

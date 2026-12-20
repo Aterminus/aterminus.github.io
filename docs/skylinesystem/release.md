@@ -46,7 +46,7 @@ pwsh tests/net_smoke.ps1    # PASS：ping 有回复 + stat ticks + 无异常
 | 门禁 | 命令 | 判据 |
 |---|---|---|
 | 构建 | `bash _tmp_build.sh` | BUILD_EXIT=0，0 错误 |
-| KASLR | `make kaslr-check` | 零残留 |
+| KASLR | `make kaslr-check` 加 QEMU 启动日志 | 无残留 `R_X86_64_32/32S`；日志 `slide=` 非 0 且按 2 MiB 对齐 |
 | 宿主七套件 | `bash ci.sh` | 全部 failures=0 |
 | Golden | `bash golden.sh` | PASS |
 | 网络冒烟 | `net_smoke.ps1` | PASS |

@@ -13,11 +13,19 @@ SkylineSystem 是个单用户的业余内核。现有的只是架构层面的加
 | SMEP / SMAP | `enable_smep_smap()` | 有 |
 | NX（EFER.NXE） | CPUID 允许时打开 | 有 |
 | 用户态 W^X | ELF 装载时按 `p_flags` 收紧 | 有 |
-| KASLR | 内核按 `-fPIE/-pie` 构建，SkylineBoot 支持 ELF64 `ET_DYN` 相对重定位，但当前加载 slide 恒为 0，随机化未启用（`make kaslr-check` 只查 `R_X86_64_32/32S` 绝对重定位） | 未启用 |
+| KASLR | 内核按 `-fPIE -fno-plt -mcmodel=large -pie` 构建；SkylineBoot 在 0xffffffff80000000 起的 512 MiB 内核虚拟窗口里，以 2 MiB 对齐取 1 到 255 号槽位之一作为随机 slide，并处理 `R_X86_64_RELATIVE`、`R_X86_64_64`、`R_X86_64_GLOB_DAT` 重定位；QEMU 实机日志出现过 `slide=0x7e00000` | 有 |
+| 内核页表写保护 | 启动早期置 `CR0.WP`，内核只读段和 NX 段按页表权限执行 | 有 |
+| 用户态取指禁止 | CPUID 报告支持时置 `CR4.UMIP`，内核态执行普通用户页指令会触发异常 | 有（按 CPUID 开启） |
 | 用户指针校验 | `ua.cpp` 查 `MM_USER` 并卡住用户半区上界（早期 HHDM 别名穿透的洞已堵上） | 有 |
 | syscall 入口校验 | 越界或未注册的槽返回 `-ENOSYS` | 有（第 9 轮审计） |
 | 敏感操作的可信位 | kill/exec/跨进程 mmap 都要求 `IsTrusted` | 有 |
 | 内核栈 | 默认 16KB，调用链深的地方用 32KB | 有（第 14 轮） |
+
+### 2026-12 KASLR 启用与页保护补齐
+
+SkylineBoot 的 `elf64_load_native()` 不再把 slide 写死为 0。入口声明 `kaslr` 且内核是 `ET_DYN` 时，从启动时间、TSC、CPUID 和可用时的 RDRAND 混合出 64 位熵，在 512 MiB 内核虚拟窗口内按 2 MiB 对齐选 256 个槽位之一（跳过 0 号槽），加载日志打印 `boot: kernel loaded entry=... virt_base=... phys=... size=... slide=0x...`。Release 内核用 GCC 的 `-fPIE -fno-plt -mcmodel=large` 配合 `ld -pie -Bsymbolic` 链接，构建后 `make kaslr-check` 确认没有残留 `R_X86_64_32/32S` 绝对重定位。
+
+内核 CPU 初始化补了两项页保护：`safe.cpp` 在早期开启 `CR0.WP`，防止 ring 0 意外写只读页；CPUID.7.0:ECX bit 2 置位时开启 `CR4.UMIP`，拦截内核态执行用户页指令。原有的 SMEP、SMAP、EFER.NXE 和 ELF 装载后的用户态 W^X 保留。静态分析门禁从 Clang 换成 GCC `-fanalyzer`，CI 要求 `res/scripts/test/analyze.sh` 输出里没有 `-Wanalyzer-` 告警。
 
 ### 2026-11 用户指针清查
 
@@ -42,7 +50,7 @@ ELF 装载器也补了一处：重定位和符号如果指向布局扫描时被�
 
 - 没有 uid/gid，没有权限位，没有 chmod/access。单用户系统，敏感操作靠每进程一个可信位来拦。
 - 用户态 ASLR 内核这边是支持的：ELF 装载器会处理 ET_DYN 的 load bias，只是树里的程序都按静态基址链接，没开而已。本文旧版写过「不支持用户态 ASLR」，那是错的（P3-79 措辞更正）。
-- 没有安全模块，也没有自己的 CVE 编号。内置的 lwIP/lwext4/FatFs 的 CVE 只能手工跟，见下面的观察清单。
+- 没有安全模块，也没有自己的 CVE 编号。SkyExt4 和 SkyFAT 是仓库原创实现，不在第三方 CVE 清单里；第三方移植的 lwIP 和 mpaland/printf 的 CVE 只能手工跟，见下面的观察清单。
 
 ## 已知风险
 
@@ -56,7 +64,7 @@ ELF 装载器也补了一处：重定位和符号如果指向布局扫描时被�
 ## 漏洞上报
 
 1. 建一个标题以 `[SECURITY]` 开头的 issue，附复现步骤、用到的 QEMU 参数和串口日志。
-2. 如果问题出在上游（lwIP/lwext4/FatFs），转给上游，并在 issue 里记下引用。
+2. 如果问题出在上游第三方组件（lwIP、mpaland/printf），转给上游，并在 issue 里记下引用。
 3. 修复合并后，更新本文件和 [stability-audit.md](skylinesystem/stability-audit.md)。
 
 ## 上游 CVE 观察清单（C6，第 15 轮）
@@ -66,7 +74,5 @@ ELF 装载器也补了一处：重定位和符号如果指向布局扫描时被�
 | 组件 | 内置位置 | 钉住的版本 | 最近检查 | 待办 |
 |---|---|---|---|---|
 | lwIP | `kernel/src/net` | 随树内置，未记录上游 tag | 第 15 轮 | 补记上游 tag |
-| lwext4 | `kernel/modules/common/fs/lwext4` | 随树内置 | 第 15 轮 | 补记上游 tag |
-| FatFs | `kernel/modules/common/fs/fatfs` | 随树内置 | 第 15 轮 | 补记上游 tag |
 | mpaland/printf | `lib/stdc/outfb/printf.c` | 上游 MIT 版本 | 第 15 轮 | 跟进上游修复 |
 | x86mem | `ablib/arch/x86_64/x86mem` | 本仓库自写（MIT） | — | 无 |

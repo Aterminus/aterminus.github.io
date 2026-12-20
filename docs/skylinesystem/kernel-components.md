@@ -98,8 +98,8 @@ KCOMPONENT_END(acpi)
 | T1 | `kernel.fs.vfs` | dev.core | VFS registry + fd_alloc/get/free | **VFS + fd 操作已迁入 .ko** |
 | T1 | `kernel.fs.fdcore` | 无 | fd_manager init/destroy/dup | **实现已迁入 .ko**；sched.core 依赖它先加载 |
 | T1 | `kernel.fs.fccore` | 无 | file cache core + idle/fsync/tick | **实现已迁入 .ko**（112 KB） |
-| T1 | `kernel.fs.ext4` | fs.vfs,block.core | lwext4 mount/umount/stats + 目录 API | **实现已迁入 .ko**（根盘挂载通过） |
-| T1 | `kernel.fs.fatfs` | fs.vfs,block.core,fs.ext4 | FatFs 完整实现（ff/diskio/identfat） | **全部迁入 .ko**（297 KB；挂载路径仍为 identify-only） |
+| T1 | `kernel.fs.ext4` | fs.vfs,block.core | 原创 SkyExt4 核心 + 挂载适配、元数据与目录 API | **实现已迁入 .ko**（根盘挂载通过） |
+| T1 | `kernel.fs.fatfs` | fs.vfs,block.core,fs.ext4 | 原创 SkyFAT 核心 + 挂载适配 + FAT 识别 | **实现已迁入 .ko**（FAT12/16/32 核心读写与挂载适配可用） |
 | T1 | `kernel.driver.block.*` | pci.core | 块设备接口注册（AHCI/NVMe/USB MSC） | 规划 |
 | T1 | `kernel.block.core` | dev.core,pci.core | PartitionManager + block 契约 | **PartitionManager 已迁入 .ko** |
 | T1 | `kernel.fs.rootfs` | fs.vfs, driver.block.* | ext4_kernel_init 根挂载 | 规划 |
@@ -190,7 +190,7 @@ pwsh -File res/scripts/test/kmod_smoke.ps1
 3. 启动顺序约束多（定时器/中断/堆可用性），组件依赖表必须显式，禁止靠链接顺序碰运气。
 4. 内建组件热替换需要旧实现可被原子摘除；有状态组件必须实现 quiesce/drain 与状态迁移
    回调，否则只能冷替换（需重启）。
-5. 大型第三方代码（lwIP、lwext4、FatFs）会长期以"组件包装 kernel 共享实现"形式存在：
+5. 大型实现（lwIP、原创 SkyExt4、原创 SkyFAT）会长期以"组件包装 kernel 共享实现"形式存在：
    组件化的是生命周期/契约/配置边界，不是逐函数改写为跨模块调用。
 6. trusted 组件 .ko 同名替换尚未开放：`KmodGovHotReplace` 的 builtin→.ko takeover
    事务仍保留（宿主测试用非保留名合成组件 `vendor.host.comp` 验证失败回滚），

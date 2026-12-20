@@ -28,17 +28,17 @@
    `-DKMOD_COMPONENT_AS_KO=1` + `-fno-pic -mcmodel=large` 编成 40 个独立 ET_REL
    `.ko`；`KCOMPONENT_*` 映射到 `.kmod_manifest`/`.in`/`.out`。实现文件
    由 `modules/mcr/<component>.sources` 追加链接进同一个 `.ko`（AHCI、NVMe、
-   xHCI/USB、PS/2 键鼠、e1000+lwIP 胶水、ext4(lwext4)、
+   xHCI/USB、PS/2 键鼠、e1000+lwIP 胶水、原创 SkyExt4、原创 SkyFAT、
    syscall.{file,proc,time,mem,random,dev,info}、display.fb、dev.core、block.core、
-   fatfs 完整实现、lwIP 协议栈、file-cache core、ACPI 解析/MADT、RTC、
+   lwIP 协议栈、file-cache core、ACPI 解析/MADT、RTC、
    fd_manager core、HPET、LAPIC/IOAPIC、sched_bench 已迁）。
 3. **demo .ko + SAF**：`kernel/modules/loadable/*.cpp` 编成 18 个 demo/扩展
    `.ko`；`make modules-saf` 用 `tools/bin/make_modules_saf` 把 58 个
    `.ko` 打进一个 `bin-x86_64/modules.saf`。SkylineBoot 只加载这个 SAF；启动时
    `KmodSafIngest` 解析入池，`KmodBootLoad` 按依赖拓扑加载 43 个 BOOT 模块。
 
-引导器是另一条独立流水线：`make boot` 调用 `boot/Makefile`，用 `clang`、`nasm`、
-`ld.lld`、`lld-link` 生成 BIOS 的 `skyboot-bios.bin` 与 UEFI 的 `BOOTX64.EFI`；
+引导器是另一条独立流水线：`make boot` 调用 `boot/Makefile`，用 `gcc`、`nasm`、
+GNU `ld`、`objcopy` 和 `x86_64-w64-mingw32-ld` 生成 BIOS 的 `skyboot-bios.bin` 与 UEFI 的 `BOOTX64.EFI`；
 顶层 ISO/HDD 目标再把它们和内核、`modules.saf`、`skyboot.cfg` 装进镜像。细节见
 [skylineboot.md](skylineboot.md)。
 
@@ -72,9 +72,10 @@ make all-hdd
 ```
 
 > 首次构建会执行 `kernel-deps` 目标里的 `kernel/get-deps`，检查树内 vendored
-> 依赖（lwIP、lwext4、FatFs、flanterm、`kernel/include/boot/skyboot.h` 等）是否
-> 齐全；不再下载外部引导器。构建引导器需要 `clang`、`nasm`、`ld.lld`、
-> `lld-link`（或 `lld-link-18`）和 `llvm-objcopy`（或 `llvm-objcopy-18`）。
+> 依赖（lwIP、flanterm、`kernel/include/boot/skyboot.h` 等）是否
+> 齐全；不再下载外部引导器。全树默认工具链是 GCC 和 GNU binutils：内核、模块、
+> 引导器都用 `gcc`/`g++`/`ld`，另外需要 `nasm`、`objcopy` 和 `x86_64-w64-mingw32-ld`
+> （CI 装 `binutils-mingw-w64-x86-64`）。
 
 ### 1.2 内核目录命令
 
@@ -100,7 +101,7 @@ make clean                                          # 删除 bin-*/obj-*
 
 | 产物 | 路径 | 说明 |
 |---|---|---|
-| 内核镜像 | `kernel/bin-$(KARCH)/kernel` | PIE（默认；当前 KASLR slide 为 0）或 DEBUG 构建；无 `.kbuiltin` 组件表 |
+| 内核镜像 | `kernel/bin-$(KARCH)/kernel` | PIE（默认，KASLR 随机 slide）或 DEBUG 固定地址构建；无 `.kbuiltin` 组件表 |
 | demo `.ko` | `kernel/bin-$(KARCH)/modules/*.ko` | 18 个 ET_REL demo/扩展 |
 | 组件 `.ko` | `kernel/bin-$(KARCH)/components/**/*.ko` | 40 个 ET_REL 组件 |
 | SAF 归档 | `kernel/bin-$(KARCH)/modules.saf` | 58 个 .ko 的单一 SkylineBoot 模块 |
@@ -156,11 +157,11 @@ KMOD_COMPONENT_SRCS := $(shell find modules/$(KARCH)/components -name "*.cpp") \
 `KMOD_CXXFLAGS + -DKMOD_COMPONENT_AS_KO=1`（`-fno-pic -fno-pie -mcmodel=large`，
 绝对地址重定位）。共享实现库的编译参数：
 
-- `clang/clang++ -target x86_64-unknown-none`（Clang target，freestanding）
+- `gcc`/`g++`，C 用 `-std=gnu17`，C++ 用 `-std=gnu++17`，freestanding
 - `-nostdinc -ffreestanding -fno-stack-check -fno-lto`
 - `-ffunction-sections -fdata-sections`（配合链接期 `--gc-sections`）
 - `-O2 -g3`，`-Wall -Wextra`
-- Release：`-fPIE` + 链接 `-pie`（给 ELF64 重定位留接口，SkylineBoot 当前 slide 仍为 0，KASLR 未启用）；`DEBUG=1`：非 PIE，地址固定
+- Release：`-fPIE -fno-plt -mcmodel=large`，GNU ld 链接加 `-pie -Bsymbolic`，配合 SkylineBoot 的随机 slide 启用 KASLR；`DEBUG=1`：`-fno-PIC -mcmodel=kernel`，非 PIE，地址固定
 - include 路径：`kernel/include`、`ablib`、`lib/include`、`fakestdlib` 等
 
 ### 2.3 组件宏在编译期生成的段（AS_KO 模式）
@@ -202,9 +203,11 @@ KCOMPONENT_END(fs_vfs)
 内核链接命令：
 
 ```bash
-ld.lld <obj...> [x86mem/memops.o] -nostdlib -static -z max-page-size=0x1000 \
+ld <obj...> [x86mem/memops.o] -nostdlib -static -z max-page-size=0x1000 \
     -gc-sections -Bsymbolic -T linker-$(KARCH).ld [-pie] -o bin-x86_64/kernel
-# release 构建追加 -pie（配合编译期 -fPIE；SkylineBoot 能处理 ET_DYN 的 R_X86_64_RELATIVE，但当前 slide=0）；
+# release 构建追加 -pie（配合编译期 -fPIE -fno-plt -mcmodel=large）；
+# 链接脚本把 .lrodata/.ldata/.lbss 一并归位并保留 PT_DYNAMIC/.dynamic，
+# SkylineBoot 处理 R_X86_64_RELATIVE/64/GLOB_DAT 并在 2MiB×256 槽位中随机选 slide；
 # DEBUG=1 构建不加 -pie，地址固定便于 GDB。
 ```
 
@@ -260,13 +263,13 @@ KmodBootLoad()             # 43 个 BOOT 模块
 
 - 源码：`kernel/modules/loadable/*.cpp`（每个文件一个模块，不递归）。
 - 编译：`obj-$(KARCH)/loadable/<name>.cxx.o`。
-- 链接：`ld.lld -m elf_x86_64 -r` → `bin-$(KARCH)/modules/<name>.ko`（ET_REL，可重定位）。
+- 链接：`ld -m elf_x86_64 -r` → `bin-$(KARCH)/modules/<name>.ko`（ET_REL，可重定位）。
 - 平台：当前仅 x86_64；其它架构的 `modules` 目标打印 skipped。
 
 ### 3.2 专用编译 flags（不能与内核镜像混用）
 
 ```make
-KMOD_CXXFLAGS := -std=gnu++17 -O2 -g -target x86_64-unknown-none \
+KMOD_CXXFLAGS := -std=gnu++17 -O2 -g \
     -fno-pic -fno-pie -mcmodel=large \
     -mno-red-zone -mno-sse -mno-sse2 -mno-80387 -mno-mmx \
     -fno-stack-protector -fno-stack-check -fno-lto \
@@ -276,7 +279,7 @@ KMOD_LDFLAGS := -m elf_x86_64 -r
 ```
 
 原因：`.ko` 走"绝对地址 + 加载期回填"模型，必须 `-mcmodel=large` 且非 PIE；
-内核镜像走 `-fPIE -mcmodel=kernel` 的 KASLR 模型。两套 flags 刻意分离，
+内核镜像走 `-fPIE -fno-plt -mcmodel=large -pie` 的 GCC KASLR 模型。两套 flags 刻意分离，
 混用会导致加载器拒绝的重定位类型。
 
 ### 3.3 宏生成的段
@@ -351,7 +354,7 @@ SkylineBoot 读取 /boot/skyboot.cfg，加载 /boot/kernel 和该入口唯一的
 |---|---|---|
 | 源码 | `modules/<arch>/components/**` + `dosvm/` | `modules/loadable/*.cpp` |
 | 编译 | `KMOD_CXXFLAGS + -DKMOD_COMPONENT_AS_KO=1` | `KMOD_CXXFLAGS` |
-| 链接 | `ld.lld -r`（ET_REL） | `ld.lld -r`（ET_REL） |
+| 链接 | GNU `ld -r`（ET_REL） | GNU `ld -r`（ET_REL） |
 | 段 | `.kmod_manifest/.in/.out`（KCOMPONENT_* 映射） | 同样三段 |
 | 装载 | modules.saf，trusted；43 个 BOOT 模块 | modules.saf；2 个 BOOT，其余按需 |
 | 名称 | `kernel.*`（trusted 放行） | `vendor.*`（STRICT 白名单） |

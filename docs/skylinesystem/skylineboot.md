@@ -15,7 +15,7 @@ SkylineBoot 是树内的 x86_64 引导器，不再依赖外部预编译引导器
 | 引导协议 | 原生 SBP v1、Multiboot1、Multiboot2 |
 | 文件系统 | FAT12/16/32、ISO9660，只读 |
 | 配置 | `/boot/skyboot.cfg`，最多 6 个入口、每个入口最多 8 个模块 |
-| 内核镜像 | ELF64 `ET_EXEC` / `ET_DYN`（`R_X86_64_RELATIVE` 重定位已实现，KASLR slide 目前恒为 0） |
+| 内核镜像 | ELF64 `ET_EXEC` / `ET_DYN`（`R_X86_64_RELATIVE`、`R_X86_64_64`、`R_X86_64_GLOB_DAT` 重定位；`ET_DYN` 且 `kaslr` 开启时随机选 2 MiB 对齐 slide） |
 | 内存模型 | 4 级页表；恒等映射 + HHDM，基址 `0xffff888000000000` |
 
 ## 1. 目录与启动主线
@@ -191,7 +191,7 @@ entry {
 | `kernel` | 内核文件路径，最长 128 字节 |
 | `cmdline` | 内核命令行，最长 256 字节；原生内核从 `skyboot_info.cmdline` 读 |
 | `module` | 追加一个模块；路径后第一个空格起算参数，最多 8 个 |
-| `kaslr` | 解析成入口的 `kaslr` 标志（`no` 或 `0` 关闭），当前不影响 slide |
+| `kaslr` | 解析成入口的 `kaslr` 标志（`no` 或 `0` 关闭，默认开启）；只对 ELF64 `ET_DYN` 生效，`ET_EXEC` 忽略 |
 
 入口名字默认 `Entry N`，协议默认 `skyline`，`kaslr` 默认 1。`timeout > 0` 且入口多于一个时，`select_entry()` 在控制台画菜单，支持上下方向键、数字键直接选和回车；每次按键会重置倒计时。
 
@@ -245,7 +245,7 @@ fb                     skyboot_framebuffer
 
 `elf64_load_native()` 接受 ELF64 小端文件，校验 machine 为 62、类型为 `ET_EXEC` 或 `ET_DYN`、程序头不超过 32 个、每个 `PT_LOAD` 的 `filesz <= memsz` 且文件范围不越界。加载时按各段最低页对齐虚拟地址算 `link_base`，把整个镜像大小向上按 4 KiB 对齐，通过 `boot_alloc(..., SKYBOOT_MEMMAP_KERNEL_AND_MODULES, 0)` 分配物理内存，清零后把各段按 `vaddr - link_base` 拷进去。
 
-`ET_DYN` 会读 `PT_DYNAMIC` 里的 `DT_RELA`、`DT_RELASZ`、`DT_RELAENT`，逐条处理 `R_X86_64_RELATIVE`（把 `addend + slide` 写回槽位）；其他重定位类型打一条警告日志。`slide` 现在是 0，所以即使入口写了 `kaslr: yes`，内核仍装在链接地址上——重定位管线是通的，随机化还没接随机源。
+`ET_DYN` 会读 `PT_DYNAMIC` 里的 `DT_RELA`、`DT_RELASZ`、`DT_RELAENT`，逐条处理 `R_X86_64_RELATIVE`（把 `addend + slide` 写回槽位）、`R_X86_64_64`（符号为 0 时把 `addend + slide` 写回）和 `R_X86_64_GLOB_DAT`（同 `R_X86_64_64`）；其他重定位类型打一条警告日志。入口开启 `kaslr` 且镜像是 `ET_DYN` 时，`elf64_load_native()` 用启动时间、TSC、CPUID 以及 CPUID 报告支持时的 RDRAND 混合成 64 位熵，在 `0xffffffff80000000` 起 512 MiB 的内核窗口里按 2 MiB 对齐选 256 个槽位之一，0 号槽改成 1 号槽，避免落在链接地址。交接日志会打印实际偏移，例如 `boot: kernel loaded ... slide=0x7e00000`；镜像超过窗口可容纳大小时退回 slide 0。
 
 `paging_init()` 建 4 级页表：
 
@@ -317,10 +317,10 @@ make boot              # 构建 BIOS + UEFI 引导器到 boot/build/
 make -C boot clean     # 清理 boot/build/
 ```
 
-`boot/Makefile` 用到的工具：`clang`、`ld.lld`、`lld-link`（优先 `lld-link-18`）、`llvm-objcopy`（优先 `llvm-objcopy-18`）、`nasm`。编译参数刻意关掉 MMX/SSE/SSE2/x87 和栈保护：
+`boot/Makefile` 用到的工具：`gcc`、GNU `ld`、`objcopy`、`x86_64-w64-mingw32-ld`、`nasm`。编译参数刻意关掉 MMX/SSE/SSE2/x87 和栈保护：
 
-- BIOS 32 位目标：`--target=i386-elf -m32`；
-- UEFI 64 位目标：`--target=x86_64-unknown-windows -mno-red-zone -mno-stack-arg-probe`，链接 `-subsystem:efi_application -entry:efi_main -nodefaultlib -base:0x10000000`。
+- BIOS 32 位目标：`gcc -m32`，GNU `ld -m elf_i386` 按 `boot/bios/linker.ld` 链接；
+- UEFI 64 位目标：`gcc` 加 `-mabi=ms`、`-mno-red-zone`、`-mno-stack-arg-probe`，`x86_64-w64-mingw32-ld` 按 `-m i386pep --subsystem 10 --entry efi_main --image-base 0x10000000` 链接，`objcopy -O binary` 产出裸 BIOS 镜像。
 
 产物：
 
@@ -402,7 +402,7 @@ KMOD_SELFTEST PASS 14/14
 
 ## 8. 已知边界
 
-- **KASLR 没开。** ELF64 `ET_DYN` 的 `R_X86_64_RELATIVE` 重定位路径已经能跑，但 `elf64_load_native()` 里 slide 固定为 0，配置里的 `kaslr` 目前只是读进来；内核 release 构建仍是 `-fPIE -pie`，`make kaslr-check` 检查的是有没有残留 32 位绝对重定位，不代表随机化已启用。
+- **KASLR 的熵强度有限。** 随机 slide 已经启用，但熵源只是启动时间、TSC、CPUID 和可用时的 RDRAND，不是经过审计的密码学随机源；没有 RDRAND 的机器上，同一秒内反复冷启动的偏移可能重复。`kaslr-check` 只检查是否残留 32 位绝对重定位，运行时偏移要看交接日志里的 `slide=`。
 - **只支持 x86_64。** `boot/` 目录只有 BIOS 和 UEFI x86_64 两套平台代码，其他架构构建镜像直接报错。
 - **真机未验证。** 目前所有结果都来自 QEMU（SeaBIOS、OVMF），没有在真实主板/笔记本上跑过；UEFI 也没处理 Secure Boot、TPM 或固件安全启动策略。
 - **Multiboot 只过了自写测试内核。** 没有用 GRUB、Linux 或别的 Multiboot 内核做兼容性测试；ELF32 解析只认 `PT_LOAD` 段，最多 16 段，不支持 ELF 符号/节区。
