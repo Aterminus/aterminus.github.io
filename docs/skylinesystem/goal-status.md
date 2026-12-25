@@ -913,3 +913,15 @@
 - 验证：SSFL `make`、`make check` 通过；桌面 `make -C programs/desktop` 通过；ISO 重建后 QEMU `-m 512` 下真实 GCC 编译与产物运行通过；探针 68 项通过。256 MiB 内存下 `ld` 加载 libbfd 会物理页不足，需 512 MiB。
 - 文档：`SSFL/README.md` 与 `docs/skylinesystem/ssfl-linux.md` 更新为拆分后的目录、真实 GCC 链路、`sys_load`/auxv/`vfs_seek` 说明和 68 项探针口径。
 - 边界：真实 GCC 文件来自宿主工具链，仓库不打包；目前验证范围是无 libc 的 `-nostdinc -nostdlib -static -no-pie` 程序，带系统头文件和 crt 对象的完整 `gcc hello.c` 尚未验证；桌面 Linux GCC 窗口只显示 chrome，编译器输出走串口。
+
+---
+
+### 第 42 轮：主项目剥离 Linux/SysV ABI 与 SSFL 接管启动链
+
+- 内核清理：删除 `thread_t` 的 auxv 字段、`exec.cpp` 的 `AT_*` 解析和 eco 特判、`task.cpp` 的辅助向量构造；`sys_load` 只准备通用初始用户栈。`KMOD_ECO_LINUX` 重命名为 `KMOD_ECO_EXTERNAL`（值仍为 1），注释统一成“0 为原生行，非 0 由注册该行的外部模块提供”。`prctl.h` 改成 Skyline 自有的 `SKY_ARCH_*` 常量。
+- ELF 与库：`kernel/src/elf/elf_dyn.cpp` 删除 `DT_HASH`、SysV 哈希和 `hash_tab`，内部导出表改用 FNV-1a 32 位 `dl_name_hash`；动态段只解析 `DT_GNU_HASH`，从 `nbuckets/symoffset/bloom_size/buckets/chains` 推算符号数。`lib/Makefile` 和 `lib/luajit/Makefile` 的链接参数改为 `--hash-style=gnu`，重建后的 `libsky.so` 和 `luajit.so` 只保留 `.gnu.hash`/`DT_GNU_HASH`。
+- SSFL 接管 ELF 启动：`ssfl_proc.cpp` 新增 ELF 头和程序头探针，`ssfl_auxv_finalize_child` 在 `sys_load` 后通过 `pid2proc_tree` 找到子进程，按内核相同的栈布局重写初始栈并追加 `AT_PHDR/AT_PHENT/AT_PHNUM`（有程序头时）、`AT_PAGESZ`、`AT_ENTRY`、身份项、`AT_RANDOM`、`AT_EXECFN`、`AT_NULL`，再更新 `ctx.rsp`/`thread_stack`。`execve` 和槽 402 的临时 argv/envp 改放 `VMM::Alloc` 的两页临时用户页，`sys_load` 返回立即 `VMM::Free`，不再写调用者或 clone 子进程仍存活的栈。此前槽 400 偶发 `cc1` 在 `linux_ld.so` 内段错误，已由这次临时页隔离修掉。
+- 原生槽 402：新增 `ssfl_launch_tool_entry(tool_id,...)`，`tool_id=0` 为 GCC 工具链。解释器 `/mp/linux_ld.so`、`/mp/gcc`、编译参数和 `LD_LIBRARY_PATH/HOME/PATH/TMPDIR=/mp` 全部在 SSFL 内部构造，临时切换调用者 eco 为 1 调 `sys_load`，完成辅助向量和 exe 路径后 `sys_launch` 并返回 pid。
+- 桌面与库：`programs/desktop/loader.cpp` 的 `SpawnLinuxApp` 替换为只调槽 402 的 `SpawnExternalTool`，`wm_client_spawn_linux` 改为 `wm_client_spawn_external`，开始菜单项改为 `GCC Toolchain`。主仓库 kernel、programs/desktop、lib、tests/kmod 等自有源码里不再保留 Linux/SysV ABI 特判、注释或参数；第三方随附库自身的跨平台代码未改动。
+- 验证：SSFL `make -B -j8`、`make check` 通过；重建 ISO 后 QEMU `-m 512` 连续多次运行槽 400 得到 `[gcccompile] gcc_status=0`、`hello_status=10752`，槽 402 得到 `[tool402] gcc_status=0`、`hello_status=10752`、`[tool402] PASS`；`qemu_smoke.sh --wait 150 --disk disk.img` PASS（43/44 启动模块、kmod selftest 14/14、桌面就绪、无 stall/panic）；`make -C kernel modules-check` 全部 `[OK]`；`tools/bin/check_spdx` 为 `1496/1496` PASS。
+- 文档：`SSFL/README.md`、`docs/skylinesystem/ssfl-linux.md` 更新为槽 402、SSFL 接管辅助向量、临时用户区隔离和 `KMOD_ECO_EXTERNAL` 口径；本轮改动分主仓、SSFL 仓、文档仓三处提交。

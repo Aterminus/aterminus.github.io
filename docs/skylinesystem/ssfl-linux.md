@@ -13,7 +13,7 @@ SSFL 是一个独立仓库（[Aterminus/SSFL](https://github.com/Aterminus/SSFL)
 
 `eco=0` 是 Skyline 原生行：固定契约槽 0 到 63 和动态命名空间槽 128 到 511 查表时落到治理哨兵，再进入 `KmodSyscallEntry(frame)` 查治理注册表，沿用模块 epoch 保护、能力校验和 `-ENOSYS`/`-EAGAIN` 语义。32 号是 `sched_ctl`，33 号是 `SYSCALL_ECO`，其余保留槽没有实现。
 
-`eco=1` 是 Linux 兼容行。SSFL 模块 init 阶段调用 `KmodEcoRegisterTable(KMOD_ECO_LINUX, "kernel.ssfl.linux", g_ssfl_eco_table, KMOD_ECO_SYSCALL_MAX)` 整行注册，内核会校验模块存在且具备 `KMOD_CAP_SYSCALL_IMPL`、条目数在 1 到 512 之间、至少有一个非空表项，并记录行所有者和非空项数。已被别的模块占用的行返回 `-EEXIST`，同一模块可以整行重注册覆盖旧内容。非 0 行调用前检查行所有者并进入模块 epoch，空槽或越界号返回 `-ENOSYS`；模块卸载、撤销导出或注册新行失败时，治理层把该模块名下的非原生行整行清空。
+`eco=1` 是 Linux 兼容行。SSFL 模块 init 阶段调用 `KmodEcoRegisterTable(KMOD_ECO_EXTERNAL, "kernel.ssfl.linux", g_ssfl_eco_table, KMOD_ECO_SYSCALL_MAX)` 整行注册，内核会校验模块存在且具备 `KMOD_CAP_SYSCALL_IMPL`、条目数在 1 到 512 之间、至少有一个非空表项，并记录行所有者和非空项数。已被别的模块占用的行返回 `-EEXIST`，同一模块可以整行重注册覆盖旧内容。非 0 行调用前检查行所有者并进入模块 epoch，空槽或越界号返回 `-ENOSYS`；模块卸载、撤销导出或注册新行失败时，治理层把该模块名下的非原生行整行清空。
 
 Linux x86_64 系统调用表在 WSL 的 `/usr/include/x86_64-linux-gnu/asm/unistd_64.h` 里一共 373 项，编号从 0 到 127，再到 128 到 461 之间的各项，最高到 461。模块源码已经按职责拆开：`ssfl_entries.cpp` 为这 373 个调用号各生成一个 `ssfl_eco_entry_<号>` 处理入口，`ssfl_syscall_table.cpp` 把它们按 Linux 调用号填进 512 项的 `g_ssfl_eco_table`，其余列是 `nullptr`；`ssfl_core.cpp` 管模块初始化和原生入口，`ssfl_vfs.cpp`、`ssfl_fileops.cpp`、`ssfl_mem.cpp`、`ssfl_proc.cpp` 分别承担虚拟文件地址层、描述符与目录项操作、内存映射、进程与管道逻辑。低号和 200、210 到 214 这些以前要避开动态槽占用的编号，现在都只是 eco=1 行里的不同列，彼此不会冲突。
 
@@ -79,7 +79,7 @@ SSFL 不再注册 239 个动态直连槽，也没有 511 网关和 `rbx` 转存�
 
 `pipe` 和 `pipe2` 维护全局 8 条管道，每条 4 KiB 环形缓冲，两个端口各有引用计数。`O_NONBLOCK` 和 `O_CLOEXEC` 生效：非阻塞读空返回 `-EAGAIN`，写端全部关闭且缓冲排空后读到 0，无读端写入返回 `-EPIPE`。`close` 减引用，`dup` 和 `fork` 增引用。
 
-`fork` 和 `vfork` 走内核已有的暂停、`Schedule::ForkProcess`、`Schedule::ForkThread`、恢复流程，同时复制父进程在 SSFL 里的逻辑描述符表、当前目录、umask 和管道端口引用；`clone` 在不带 `CLONE_VM` 时退回这条路径。`exit` 和 `exit_group` 调用 `Schedule::Exit`；`wait4` 消费 `Schedule::ConsumeChildExitEvent` 的退出事件，阻塞模式一直让出到事件到达，`WNOHANG` 没有事件时返回 0。`execve` 对带 `PT_INTERP` 的动态 ELF 会改走 `/mp/linux_ld.so`，把新 argv/envp 放到旧用户栈 scratch 页后调用 `sys_load` 和 `sys_launch`，然后等待子进程退出并传递退出码。`sys_load` 对生态编号 1 的进程放开二次加载，原生行仍保留 `caller->IsTrusted` 检查；它同时为 eco=1 读取 ELF 程序头，记录 `AT_PHDR`、`AT_PHENT`、`AT_PHNUM`，调度器装配用户栈时再补上 `AT_PAGESZ`、`AT_ENTRY`、`AT_RANDOM`、`AT_EXECFN` 等辅助向量。`kill`、`tgkill`、`tkill` 只处理发给自己进程的请求，`pause`、`alarm`、`getitimer` 做成可返回的简化实现。
+`fork` 和 `vfork` 走内核已有的暂停、`Schedule::ForkProcess`、`Schedule::ForkThread`、恢复流程，同时复制父进程在 SSFL 里的逻辑描述符表、当前目录、umask 和管道端口引用；`clone` 在不带 `CLONE_VM` 时退回这条路径。`exit` 和 `exit_group` 调用 `Schedule::Exit`；`wait4` 消费 `Schedule::ConsumeChildExitEvent` 的退出事件，阻塞模式一直让出到事件到达，`WNOHANG` 没有事件时返回 0。内核 `sys_load` 只创建通用的初始用户栈、把线程挂进 `proc->threads` 并暂放 `NOT_RUNQ_P`，不解析 ELF 解释器，不构造辅助向量，也没有 eco 特判；原生行仍保留 `caller->IsTrusted` 检查。SSFL 在 `sys_load` 返回、`sys_launch` 之前接手：`ssfl_elf_probe` 读 ELF 头和程序头，取 `PT_INTERP`、`PT_PHDR` 以及 `p_offset == 0` 的 `PT_LOAD` 计算程序头虚拟地址；`ssfl_auxv_finalize_child` 按 pid 在 `pid2proc_tree` 里查子进程，通过 `VMM::UserAccess::CopyFromUser/ToUser` 读旧栈上的 argc/argv/envp，再按内核相同的栈布局重写为带辅助向量的栈。`AT_PHDR`、`AT_PHENT`、`AT_PHNUM` 只在有程序头时写入，另外写 `AT_PAGESZ=4096`、`AT_ENTRY`、`AT_UID/EUID/GID/EGID/SECURE=0`、16 字节 `AT_RANDOM`、`AT_EXECFN=argv[0]` 与 `AT_NULL`，最后更新 `ctx.rsp` 与 `thread_stack` 并校验 16 字节对齐。`execve` 对带 `PT_INTERP` 的动态 ELF 会改走 `/mp/linux_ld.so`，把新 argv/envp 放进由 `VMM::Alloc` 分配的两页临时用户区，`sys_load` 返回后立即 `VMM::Free`，不再覆盖调用者或 clone 子进程仍存活的栈数据；随后等待子进程退出并传递退出码。`kill`、`tgkill`、`tkill` 只处理发给自己进程的请求，`pause`、`alarm`、`getitimer` 做成可返回的简化实现。
 
 进程身份类调用（`getpid`、`gettid`、`getppid`、`getuid`、`geteuid`、`getgid`、`getegid`、`getpgrp`、`getpgid`、`getsid`、`setpgid`、`setsid`、`setuid`、`setgid`、`setreuid`、`setregid`、`setresuid`、`setresgid`、`getresuid`、`getresgid`、`getgroups`、`setgroups`、`setfsuid`、`setfsgid`）在 Skyline 上没有多用户模型，统一返回 0 或空组。
 
@@ -152,9 +152,13 @@ make check
 
 探针运行日志里 `Yield under spinlock` 出现 0 次，`STALL WATCHDOG` 出现 0 次；不带探针的桌面启动也通过了 `res/scripts/test/qemu_smoke.sh`，启动模块数显示为 44。主仓库的 `qemu_smoke.sh` 把模块数断言改成同时接受 43 和 44，CI 没有 SSFL 目录时仍检查 43。
 
+## 原生启动槽
+
+模块导出三个原生行入口：槽 400 `ssfl_spawn_linux_entry` 接受宿主传入的 ELF 路径和参数，完成动态 ELF 重定向、辅助向量重写和 eco 切换；槽 401 `ssfl_wait_child_entry` 供原生宿主等待 Linux 子进程退出；槽 402 `ssfl_launch_tool_entry` 是通用外部工具入口，`tool_id=0` 表示 GCC 工具链。槽 402 在 SSFL 内部构造 `/mp/linux_ld.so`、`/mp/gcc`、编译参数和环境变量，把调用者临时切到 eco=1 执行 `sys_load`，写完辅助向量和 exe 路径后 `sys_launch` 并返回子进程 pid。参数数组和字符串放在 `VMM::Alloc` 的临时用户页里，加载完成立即释放。
+
 ## 真实 Linux GCC 实测
 
-`SSFL/tests/gcc_compile_launcher.c` 是原生宿主，用 `x86_64-linux-gnu-gcc -O2 -nostdlib -static -no-pie -fno-pie -fno-stack-protector -ffreestanding -Wl,--build-id=none` 编译后放进测试盘 `/hw.elf`。桌面启动会把它当作窗口程序拉起，它通过槽 400 启动 `/mp/linux_ld.so`，再让真实 GCC 编译 `/mp/gcc_hello.c`，通过槽 401 等编译进程结束，然后运行生成的 `/mp/hello_linux` 并检查退出状态。QEMU 以 `-m 512` 启动时的串口结果：
+`SSFL/tests/gcc_compile_launcher.c` 和 `SSFL/tests/tool402_launcher.c` 是两个原生宿主，用 `x86_64-linux-gnu-gcc -O2 -nostdlib -static -no-pie -fno-pie -fno-stack-protector -ffreestanding -Wl,--build-id=none` 编译后放进测试盘 `/hw.elf`。桌面启动会把它当作窗口程序拉起：前者通过槽 400 启动 `/mp/linux_ld.so`，后者只调槽 402 并要求 `tool_id=0`，由 SSFL 自己构造解释器、GCC 路径、编译参数和 `LD_LIBRARY_PATH/HOME/PATH/TMPDIR=/mp`。两种方式都会让真实 GCC 编译 `/mp/gcc_hello.c`，等待编译进程结束，再运行生成的 `/mp/hello_linux` 并检查退出状态。QEMU 以 `-m 512` 启动时的串口结果：
 
 ```text
 [gcccompile] spawn real gcc gcc_hello.c -> hello_linux
@@ -169,7 +173,7 @@ hello from linux gcc on skyline
 [gcccompile] PASS
 ```
 
-中途卡住的直接原因在内核 `kernel/modules/x86_64/components/fs/fs_vfs.cpp` 的 `vfs_seek`：它算完偏移后把结果夹回当前 `file_size`。BFD 写对象文件时会先 seek 到 624、64、848 这些尚未写到的位置，旧实现分别返回 0、31、740，后续写入全部错位，对象文件只剩 1636 字节，缺掉最后 108 字节的节头表，`ld` 报 `file too short`。改成有符号计算目标偏移、直接以 `SEEK_SET` 交给文件系统并允许越过 EOF 后，对象恢复为 1744 字节，整个链接阶段通过。桌面开始菜单的 `Linux GCC` 项已经改指向 `/mp/gcc`，`SpawnLinuxApp` 用同一组参数经槽 400 启动；工具链二进制由测试盘提供，不进入仓库。
+中途卡住的直接原因在内核 `kernel/modules/x86_64/components/fs/fs_vfs.cpp` 的 `vfs_seek`：它算完偏移后把结果夹回当前 `file_size`。BFD 写对象文件时会先 seek 到 624、64、848 这些尚未写到的位置，旧实现分别返回 0、31、740，后续写入全部错位，对象文件只剩 1636 字节，缺掉最后 108 字节的节头表，`ld` 报 `file too short`。改成有符号计算目标偏移、直接以 `SEEK_SET` 交给文件系统并允许越过 EOF 后，对象恢复为 1744 字节，整个链接阶段通过。桌面开始菜单项改名为 `GCC Toolchain`，`programs/desktop/loader.cpp` 的 `SpawnExternalTool` 只调用原生槽 402，`wm_client_spawn_external` 只负责通用外部工具窗口；解释器路径、GCC 路径、编译参数和 Linux 环境变量全部留在 SSFL，主项目源码和注释里不再出现 Linux/SysV ABI 细节。此前槽 400 偶发 `cc1` 在 `/mp/linux_ld.so` 里段错误，查到的原因是临时 argv/envp 写进了仍存活的用户栈；改成独立的两页临时用户区后连续多次 QEMU 运行都得到 `[gcccompile] gcc_status=0`、`[gcccompile] hello_status=10752` 和 `[tool402] PASS`。工具链二进制由测试盘提供，不进入仓库。
 
 ## 许可
 
