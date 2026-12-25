@@ -925,3 +925,14 @@
 - 桌面与库：`programs/desktop/loader.cpp` 的 `SpawnLinuxApp` 替换为只调槽 402 的 `SpawnExternalTool`，`wm_client_spawn_linux` 改为 `wm_client_spawn_external`，开始菜单项改为 `GCC Toolchain`。主仓库 kernel、programs/desktop、lib、tests/kmod 等自有源码里不再保留 Linux/SysV ABI 特判、注释或参数；第三方随附库自身的跨平台代码未改动。
 - 验证：SSFL `make -B -j8`、`make check` 通过；重建 ISO 后 QEMU `-m 512` 连续多次运行槽 400 得到 `[gcccompile] gcc_status=0`、`hello_status=10752`，槽 402 得到 `[tool402] gcc_status=0`、`hello_status=10752`、`[tool402] PASS`；`qemu_smoke.sh --wait 150 --disk disk.img` PASS（43/44 启动模块、kmod selftest 14/14、桌面就绪、无 stall/panic）；`make -C kernel modules-check` 全部 `[OK]`；`tools/bin/check_spdx` 为 `1496/1496` PASS。
 - 文档：`SSFL/README.md`、`docs/skylinesystem/ssfl-linux.md` 更新为槽 402、SSFL 接管辅助向量、临时用户区隔离和 `KMOD_ECO_EXTERNAL` 口径；本轮改动分主仓、SSFL 仓、文档仓三处提交。
+
+---
+
+### 第 43 轮：逐个审计 SSFL 373 个系统调用入口
+
+- 清单与审计：新增 `SSFL/manifest/ssfl_syscalls.tsv`（373 行：编号、名称、类别、状态、说明）与纯 C11 工具 `SSFL/tools/ssfl_audit.c`；`make check` 在重定位检查后运行审计，交叉核对 `include/ssfl_linux.h` 的 `SSFL_NR_*`、`module/ssfl_entries.cpp` 的 `SSFL_ENTRY`、`module/ssfl_syscall_table.cpp` 的 373 个非空路由项和清单本身。审计口径固定为 373 个入口，其中完整 276、受限 61、简化 17、废弃 19；`g_supported_count` 改为 354，启动日志打印 `entries=373 implemented=354`。
+- 废弃边界：仅保留 19 个 Linux 本身废弃或 x86_64 不存在的调用返回 `-ENOSYS`（`uselib`、`sysfs`、`_sysctl`、`create_module`、`get_kernel_syms`、`query_module`、`nfsservctl`、`getpmsg`、`putpmsg`、`afs_syscall`、`tuxcall`、`security`、`set_thread_area`、`get_thread_area`、`lookup_dcookie`、`epoll_ctl_old`、`epoll_wait_old`、`remap_file_pages`、`vserver`），其余入口全部接到具体帮助函数或明确错误码；审计工具拒绝非废弃入口再出现 `-ENOSYS`。
+- 运行期修复：`rt_sigpending` 的挂起与屏蔽位相与关系改正；`timerfd` 单次定时到期后 `ticks` 正常加一；`epoll_create1` 的 `flags` 改用第一个参数；`sendmsg`/`recvmsg` 改用内核缓冲发送接收路径，避免把内核栈地址当用户指针校验；SysV `shmget` 清零物理页时加 `hhdm_offset`；`getitimer` 把纳秒正确换算成 `timeval` 微秒；`read` 的 `count==0` 判断移到描述符有效性检查之后；`fallocate` 扩展真实文件时经已打开的描述符写入末尾零字节，同步句柄缓存大小，修掉随后写入把 inode 大小覆盖回 14 的问题；`k_write_fd` 恢复位置改用独立临时变量；补齐 `inotify` 在 open/write/mkdir/unlink/rename 的事件发射。顺手清掉未使用的套接字辅助函数、消息队列计数器与路由表重复 `extern` 声明。
+- 探针与实测：`tests/ssfl_probe.c` 与新增 `tests/ssfl_probe_ext.h` 从 68 项扩到 88 项，覆盖信号处理与 `rt_sigreturn`、`sigprocmask`/挂起信号、`signalfd4`、`eventfd2`、`timerfd` 单次定时、`epoll`+`eventfd`、`poll`/`ppoll`/`select`、`inotify` 创建/修改/删除、Unix `socketpair` 的 `sendmsg`/`recvmsg`/`shutdown`、IPv4 环回 TCP、SysV 共享内存/信号量/消息队列、POSIX 消息队列、`memfd`、扩展属性、`statfs`、`fallocate`/`copy_file_range`、`close_range`/`pidfd_open`/`get_robust_list` 以及 `itimer`/`alarm`/`adjtimex`/`sysinfo`。QEMU `-m 512` 实测 `PROBE_SUMMARY passed=88`、`PROBE_FAILED=0`、`PROBE_PASS`。
+- 验证：SSFL `make -B -j8` 通过，`make check` 输出重定位通过和 `[OK] SSFL 系统调用审计通过：373 个入口（完整 276，受限 61，简化 17，废弃 19）`；重建 `ssfl_linux.ko`、`modules.saf` 与 ISO 后重新跑探针磁盘通过。
+- 文档：`SSFL/README.md`、`docs/skylinesystem/ssfl-linux.md`、文档索引和本台账同步为 373 入口、354 有效、19 废弃、清单审计和 88 项探针口径。

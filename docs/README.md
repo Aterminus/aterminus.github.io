@@ -30,7 +30,7 @@
 | [内核模块机制（kmod）](skylinesystem/kernel-modules.md) | 私有契约型模块 ABI：manifest、ET_REL 装载、能力治理、事务化加载与热替换。 |
 | [统一 DynModule 动态链接层](skylinesystem/kernel-dynlink.md) | Tier 1/2 合并为 kdll + `modules.saf`：注入、弹出、符号解析与可信组件路径。 |
 | [实现文件迁入 .ko](skylinesystem/module-implementation-migration.md) | 把组件实现从内核镜像搬进独立 `.ko`：符号表、4K 对齐、驱动矩阵与验证。 |
-| [SSFL：内核之外的 Linux 系统调用兼容层](skylinesystem/ssfl-linux.md) | 独立仓库里的纯模块兼容层：在内核二维全局系统调用表的 eco=1 行整行注册 373 项入口，VFS 自动识别 ext4/FAT、真实文件元数据、管道与 136 项调用号，66 项 QEMU 探针通过。 |
+| [SSFL：内核之外的 Linux 系统调用兼容层](skylinesystem/ssfl-linux.md) | 独立仓库里的纯模块兼容层：在内核二维全局系统调用表的 eco=1 行整行注册 373 项入口，VFS 自动识别 ext4/FAT、真实文件元数据、管道、套接字环回、SysV IPC 与 POSIX 消息队列，354 个有效入口（完整 276、受限 61、简化 17），19 个废弃调用返回 `-ENOSYS`，清单审计与 88 项 QEMU 探针通过。 |
 | [动态链接（共享 lib）实施方案](skylinesystem/dynamic-linking-plan.md) | 共享库动态链接的实施方案与进度：加载器、重定位、符号可见性、分阶段落地。 |
 | [客户端动态链接：当前卡点与下一步](skylinesystem/dynamic-clients-plan.md) | 为什么客户端不能用 `-pie`，以及把动态链接推进到用户态程序的下一步。 |
 
