@@ -5,9 +5,11 @@
 
 源码：`kernel/include/arch/x86_64/schedule/syscalln.h`、`kernel/src/arch/x86_64/schedule/syscall.cpp`、`syscall/*.cpp`。
 
-SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-16 的基础调用，再加上后来补到 31 槽的新增。kmod 的固定契约表现在是 0..31（32 项，没有保留空洞）；槽 32 是保留区 32..63 里的一个 Tier0 调试入口，33..63 仍未定义。寄存器约定以 `lib/base/arch/x86_64/syscall.c` 和各调用在 `syscall/` 下的实现为准，这篇文档只钉编号和语义。
+SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-16 的基础调用，再加上后来补到 31 槽的新增。kmod 的固定契约表现在是 0..31（32 项，没有保留空洞）；槽 32 是保留区 32..63 里的一个 Tier0 调试入口，33 是 `SYSCALL_ECO` 生态编号控制槽，34..63 仍未定义。寄存器约定以 `lib/base/arch/x86_64/syscall.c` 和各调用在 `syscall/` 下的实现为准，这篇文档只钉编号和语义。
 
 2026-11 新增：固定槽 22 = `mkdir`（`ext4_dir_mk`，Setup 用来建 `/mp/system`），固定槽 23 = `readdir`（`ext4_dir_open` / `ext4_dir_entry_next`，Explorer 用来枚举真正的 ext4 目录），固定槽 31 = `child_event`（桌面排空子进程退出事件，取代 500ms 一次的 `sys_kill(pid,0)` 轮询），以及保留调试槽 32 = `sched_ctl`（见 §1）。
+
+2026-12 调整：保留调试槽 33 = `SYSCALL_ECO` 读写当前进程的 `eco` 行号（见 §1）；系统调用分发统一改为查二维全局表 `g_eco_syscall_table[eco][nr]`，`eco=0` 为 Skyline 原生行，非 0 行由模块整行注册。
 
 ## 1. 调用约定
 
@@ -23,6 +25,14 @@ SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-1
 | 32 | `SCHED_CTL` | `(op, arg)`：op 0 = 取解析后的模式（`0` 关、`1` RIP、`2` PMU）；op 1 = 设置，`arg` 取 0..3（`3` = AUTO），返回解析后的新模式；op 2 = 取原始存储模式（可能是 `3` AUTO）；op 3 = 取 PMU 信息位图（bit0 可用，bits 8..15 版本，bits 16..23 固定计数器数，bit24 退休指令计数器，bit25 CPUID 宣称/通过门限，bit26 宣称但自检失败，bit27 MSR 访问出错）；op 4 = 唤醒抢占请求数；op 5 = `CheckPreempt` 自发 IPI 次数；op 6 = 同 CPU 请求数；op 7 = 跨 CPU 抢占 IPI 次数；op 8 = `Switch` 入口消费掉挂起 `need_resched` 的次数；op 9 = PIT `Tick` 入口消费并让出 CPU 的次数；op 10/11/12 = 同 CPU 唤醒到消费的延迟计数 / TSC 周期和 / TSC 周期最大值；op 13/14/15 = 跨 CPU IPI 到下一次 `Switch` 的延迟计数 / TSC 周期和 / TSC 周期最大值；op 16 = 向 CPU `arg` 注入一条诊断 SCHED_VEC（仅可信）；op 17 = HPET 校准的 TSC 每毫秒周期数；op 18 = 清零 IPI 延迟计数（仅可信）；op 19/20/21 = 每 CPU 相邻两次调度器 `Switch` 入口的间隔：次数 / 微秒和 / 微秒最大值；op 22 = 清零 tick 间隔计数（仅可信）；op 23 = 耗时超过 5 ms 的系统调用次数；op 24 = 诊断用安全 MSR 自检（喂非法 MSR；bit0 = 读 #GP 被捕获，bit1 = 写 #GP 被捕获；仅可信）；op 25 = 当前持有的 kmod 平台锁数（正常为 0；STALL 转储会打出每把锁的调用者栈）；op 26 = 跑一次 PMU 自检并返回退休指令增量（0 = 不可用/没在计数；仅可信）；op 27 = 每 CPU 的 PMU 延迟初始化位图；op 28/29/30 = 每 CPU 上下文切换次数 / `(thread_steals<<32 \| steal_attempts)` / `(push_success<<32 \| try_pushes)`，`arg` = CPU 号；op 31 = 每 CPU 运行队列状态 `(thread_count<<32 \| bit0 has_runnable \| bit1 has_surplus)`；其余 op 返回 `-EINVAL`。 |
 
 槽 32 在保留区 32..63 里，不在 0..31 的固定契约表里，所以契约数还是 32。它由 Tier0 实现（`syscall_registry.cpp` → `SchedCtlGet/Set/Raw/PmuInfo`），启动期的 `hw` 探针在用：原版 QEMU 打 `[hw] sched_ctl: before=0 set_auto=0 after=0 raw=3 pmu=0x0`，其中 AUTO 因 PMU 不可用解析为关；`tests/pmu/` 里打过补丁的 TCG 模型则是 `before=2 set_auto=2 after=2 raw=3 pmu=0x3010201`。同一个探针退出前还会套用一个可选的 `/mp/sched.mode` 文件（第一行 0..3），并打 `[hw] sched.mode=N -> resolved=M raw=K`，所以做模式 A/B 只要在磁盘镜像里换一个文件。原版 QEMU 上 `sched.mode=2` 打 `resolved=1 raw=2`：请求存下来了，但没有 PMU，生效信号回落到 RIP。
+
+### 调试：生态编号控制（33）
+
+| # | 名称 | 语义 |
+|---|---|---|
+| 33 | `SYSCALL_ECO` | `(op, arg)`：op 0 = 查询当前进程 `eco`；op 1 = 设置 `eco=arg`，目标行未注册返回 `-ENOSYS`；op 2 = 查询目标行是否已注册并就绪，返回 0 或 1；其余 op 或越界参数返回 `-EINVAL`。 |
+
+`eco` 是进程描述符里的行号，默认 0。`syscall_handler` 完成用户 RIP 检查后统一执行 `frame->rax = KmodEcoDispatch(current->eco, frame)`：第 0 行的固定槽和动态槽装治理哨兵，遇哨兵进 `KmodSyscallEntry(frame)`；第 1 行由 SSFL 通过 `KmodEcoRegisterTable` 注册 373 个 Linux 调用入口。`fork` 和 `sys_load` 创建的新进程继承父进程的 `eco`。切到非 0 行后 33 号按该行的语义解释（Linux 行是 `dup2`），没有切回 0 的入口。`kernel.eco.v1` 契约导出 `KmodEcoRegisterTable(eco, module_name, entries, count)`，要求模块具备 `KMOD_CAP_SYSCALL_IMPL`，行所有者唯一，整行可重注册覆盖，模块卸载或撤销时整行清空；空槽或越界调用号返回 `-ENOSYS`。
 
 桌面的 `[perf]` 行还会追加 `preempt=<req>/<fires>/<self>/<ipi>/<consumed>/<tick>`（op 4..9）、`wake=<avg_us>/<max_us>`（op 10..12）、`ipi=<avg_us>/<max_us>`（op 13..15）、`cursor=<avg_us>/<max_us>` 和 `csleep=<avg_us>/<max_us>`（用户态光标延迟：总耗时，以及睡眠返回那一段）、`slow=<n20>/<n50>`（超过 20/50 ms 的光标事件数）、`tgap=<avg_us>/<max_us>`（op 19..21）、`sslow=<count>`（op 23）。一次实机启动就能看出请求是跨 CPU（IPI）还是同 CPU（need_resched）、`CheckPreempt` 有没有把它转成自发 IPI、挂起标志有多少是在 `Switch` 入口还是 PIT tick 的 `Yield` 里被消费的，以及两条唤醒→消费路径各自多长。`hw` 探针也会故意走跨 CPU 路径：QEMU 上 `[hw] ipi_lat: sent=3 n=3 avg_us=113 max_us=212`（经 op 16/18/13..15/17）。
 
@@ -99,4 +109,5 @@ f|<name>\n     普通文件
 
 - 故意薄。没有信号投递（`syscall/signal.cpp` 是桩），没有完整 socket 家族，没有 futex。那些策略在用户态。
 - 机制最小：线程、内存映射、文件、sysinfo。窗口系统、合成器、shell 全在用户态拼。
-- 编号区间保持稳定。0..31 固定契约已满；槽 32 是 Tier0 调试入口，33..63 未定义，所以新调用不能插进已有编号——重编过的用户 ELF 会调到错误的入口。
+- 编号区间保持稳定。0..31 固定契约已满；槽 32 是 Tier0 调试入口，槽 33 是 `SYSCALL_ECO`，34..63 未定义，所以新调用不能插进已有编号——重编过的用户 ELF 会调到错误的入口。
+- 分发只有一条路径：`syscall_handler` 查二维全局表 `g_eco_syscall_table[eco][nr]`，行号来自 `proc_t::eco`。`eco=0` 原生行靠治理哨兵接回 `KmodSyscallEntry`，非 0 行由模块整行注册并在模块 epoch 内调用表项。

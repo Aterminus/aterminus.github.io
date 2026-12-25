@@ -183,9 +183,13 @@ ABI 规则：ops 结构只允许末尾追加字段；追加必须升 ABI 版本�
 - `kernel.arch.dosvm`（resident）注册 210..214（READ/ENTER/STAGE/KEYS/MEM）；
   原 `dosvm.ko` 门面已合并进该 DynModule，用户态 ABI 不变；
 - 覆写固定槽实现需要 `CAP_SYSCALL_OVERRIDE` 且槽位带 `SWAPPABLE`；
-- Tier 0 dispatch 只看 `syscall_lists[slot]`：治理槽统一指向哨兵，由
-  `KmodSyscallEntry(frame)` 查治理表、做 epoch 保护、返回 `-EAGAIN`（模块静默中）或
-  `-ENOSYS`（无实现）。入口/编号/语义永不因模块而变。
+- 全局系统调用表是二维数组 `g_eco_syscall_table[eco][nr]`（16 行 × 512 槽），
+  `proc_t::eco` 直接作为行号。`syscall_handler` 统一调用
+  `KmodEcoDispatch(eco, frame)`：`eco=0` 原生行的治理槽装治理哨兵，查表遇到哨兵后进入
+  `KmodSyscallEntry(frame)`，由治理注册表做 epoch 保护并返回 `-EAGAIN`（模块静默中）或
+  `-ENOSYS`（无实现）。非 0 行由模块用 `KmodEcoRegisterTable` 整行注册，要求
+  `CAP_SYSCALL_IMPL`、行所有者唯一、至少一个非空项；调用在模块 epoch 内执行，空槽或越界
+  号返回 `-ENOSYS`，卸载或撤销导出时清空整行。入口/编号/语义永不因模块而变。
 
 ## 7. 座位（seat）：开放策略，不开放核心机制
 
