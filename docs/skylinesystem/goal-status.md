@@ -873,7 +873,7 @@
 - SSFL：VFS 按挂载点 `fstype` 在 SkyExt4 与 SkyFAT 后端之间自动分派；`stat`/`statx` 读取真实 inode、链接数、模式、大小、属主和时间；新增 `statx`、`openat2`、`pipe/pipe2`、`unlink/rmdir/rename/link/symlink/truncate/chmod/chown/utimensat`、`mremap`、`clone`、`execve` 等分支，`implemented=136`。`pipe2` 有 8 条 4 KiB 环形管道，支持非阻塞、EOF 和 `-EPIPE`；文件 `mmap` 预读入匿名页，暂不写回；`execve` 复用内核 `sys_load`/`sys_launch` 并受 `caller->IsTrusted` 约束。探针 64 项全过：`PROBE_SUMMARY passed=64`、`PROBE_FAILED=0`、`PROBE_PASS`。
 - 内核缺陷修复：`VMM::Fork` 和 `CleanPM` 里的 `HIGHER_HALF(0)` 因 `decltype(0)` 截成 32 位，导致“地址大于等于内核半区起点”的判断对所有用户 VMA 恒为真、子进程页表没复制用户映射，fork 后第一条指令就缺页；改用 64 位 `hhdm_offset` 比较。`InternalAlloc` 同步改成 `HIGHER_HALF((uint64_t)0)`。
 - 验证：QEMU 探针通过；桌面冒烟 `SMOKE=0`，`44 requested, 44 ready, 0 failed`，`248 kernel exports`（本机 GCC 16 构建多一个编译器辅助符号，为 249），kmod selftest 14/14，无 stall/panic；宿主 `slub`、`fc`、`sched`、`pmu`、`kprintf_fuzz`、`alloc`、`skyext4`、`skyfat`、`stdc`、`kmod` 和 `kmod-asan` 均通过。本地 WSL 的 `ci.sh` 在 `sched` 阶段因 280 秒超时没有跑完，`golden.sh` 同样没在本地收尾，以 GitHub runner 结果为准。
-- 边界：FAT 自动分派仅在代码路径和宿主测试中覆盖，QEMU 测试盘仍是 ext4；仓库里还没有可自举的极简 Linux GCC 二进制和配套驱动脚本，当前只验证了主机 GCC 编出的 freestanding Linux ABI 探针。
+- 边界：FAT 自动分派仅在代码路径和宿主测试中覆盖，QEMU 测试盘仍是 ext4；仓库里还没有可自举的极简 Linux GCC 二进制和配套驱动脚本，当前只验证了主机 GCC 编出的 freestanding Linux ABI 探针。（第 41 轮已改为驱动宿主真实 GCC 工具链，见下。）
 
 
 ---
@@ -885,7 +885,7 @@
 - SSFL：新增 `ssfl_eco_dispatch`，直接读取 `syscall_frame_t::rax` 作为 Linux 调用号；模块 init 时注册 eco=1，ready 日志增加 `eco=1`。原有 239 个动态直连槽和 511 网关保持不变，未切 eco 的进程仍可调用；`include/ssfl_linux.h` 增加 `ssfl_eco_get`/`ssfl_eco_set` 和 eco 常量；lib 增加 `sys_eco_get`/`sys_eco_set`。eco=1 为单向切换，切过去后 33 号按 Linux `dup2` 解释，当前没有切回 0 的入口。
 - 探针：64 项扩到 66 项，新增未注册 eco 目标拒绝检查，以及子进程切到 eco=1 后直接调用 Linux 低号 `getpid`/`fork`/`wait4`/`exit`、孙进程继承 eco=1 的检查。QEMU 实测 `PROBE_SUMMARY passed=66`、`PROBE_FAILED=0`、`PROBE_PASS`。
 - 验证：`qemu_smoke.sh` PASS（`249/250 kernel exports`，本机 GCC 16 构建为 250，干净 CI 预期 249；43/44 启动模块、kmod selftest 14/14、桌面就绪、无 stall/panic）；`make -C kernel modules-check` 全部 `[OK]`；SPDX 检查 `1496/1496` 通过；`kmod_test` 与 `kmod_test_asan` 均 `PASS 7/7`（含新增 eco 注册/分派/撤销用例）；GCC `-fanalyzer` 静态分析无告警。
-- 边界：eco 编号当前只有 0（原生）与 1（Linux 兼容），注册表上限 16；eco=1 没有回退到 0 的入口；仓库仍没有可自举的极简 Linux GCC 二进制，探针在 eco=0 启动后通过子进程切换验证新路由。
+- 边界：eco 编号当前只有 0（原生）与 1（Linux 兼容），注册表上限 16；eco=1 没有回退到 0 的入口；仓库仍没有可自举的极简 Linux GCC 二进制，探针在 eco=0 启动后通过子进程切换验证新路由。（第 41 轮改为真实 GCC，见下。）
 
 ---
 
@@ -897,4 +897,19 @@
 - 探针：入口先在 eco=0 做未注册目标拒绝和 eco=1 就绪预检查，再切到 eco=1；之后日志改用 Linux `write(1, ...)`，全部测试从第 1 行取值，fork 继承 eco=1 的检查保留。QEMU 实测 44/44 模块就绪、`PROBE_SUMMARY passed=66`、`PROBE_FAILED=0`、`PROBE_PASS`。
 - 验证：`kmod_test` 与 `kmod_test_asan` 均 `PASS 7/7`（二维表非法参数、能力、冲突、空表、原生行哨兵、整行覆盖、撤销后接管）；`make -C kernel modules-check` 全部 `[OK]`；`tools/bin/check_spdx` 为 `1496/1496` PASS；GCC `-fanalyzer` 静态分析通过；`qemu_smoke.sh --no-desktop` PASS（44/44 模块、250 导出、kmod selftest 14/14、无 stall/panic）。
 - 文档：`SSFL/README.md`、`docs/skylinesystem/ssfl-linux.md`、`kernel-modules.md`、`syscall.md` 和索引页同步为二维表与 373 项 eco=1 行的口径，移除 239 动态槽、511 网关、单分发器和 `syscall_lists[]` 的旧描述。
-- 边界：eco 上限 16 行，当前只有 0 与 1；eco=1 仍没有切回 0 的入口；探针由宿主 GCC 编译成 freestanding Linux ABI 程序，仓库里仍没有可自举的极简 Linux GCC 二进制。
+- 边界：eco 上限 16 行，当前只有 0 与 1；eco=1 仍没有切回 0 的入口；探针由宿主 GCC 编译成 freestanding Linux ABI 程序，仓库里仍没有可自举的极简 Linux GCC 二进制。（第 41 轮改为真实 GCC，见下。）
+
+
+---
+
+### 第 41 轮：SSFL 模块源码拆分与真实 Linux GCC 原生运行
+
+- SSFL 拆分：`module/ssfl_linux.cpp` 拆为 `ssfl_core.cpp`、`ssfl_vfs.cpp`、`ssfl_fileops.cpp`、`ssfl_mem.cpp`、`ssfl_proc.cpp`、`ssfl_entries.cpp`，连同原有 `ssfl_syscall_table.cpp` 一起构建；共享状态与内部原型统一放 `ssfl_internal.h`。373 个调用入口、512 项 eco=1 表、`implemented=136` 的口径不变，模块重定位检查仍只放行 `R_X86_64_64/PC32/PLT32/32/32S`。
+- 真实 Linux GCC 链路：测试盘 `/mp` 放宿主发行版的动态 `gcc`、`cc1`、`as`、`ld`、`collect2`、`liblto_plugin.so`、`libbfd-2.42-system.so`、`libsframe.so.1`、`libctf.so.0`、`libjansson.so.4` 以及基础运行库。原生宿主 `tests/gcc_compile_launcher.c` 经槽 400 启动 `/mp/linux_ld.so /mp/gcc -B/mp/ -O0 -nostdinc -nostdlib -static -no-pie -fno-stack-protector -o /mp/hello_linux /mp/gcc_hello.c`，真实 `cc1` 生成汇编、`as` 生成 1744 字节对象、`collect2` 调 `ld` 链接出 9408 字节静态 ELF；运行产物输出 `hello from linux gcc on skyline`、退出码 42，槽 401 收到状态 `10752`，串口日志 `[gcccompile] PASS`。旧的 `tests/linux_gcc.c` 极简伪编译器和对应启动器已删除。
+- 支撑改动：`sys_load` 对 eco=1 进程放开递归加载并补 `AT_PHDR/AT_PHENT/AT_PHNUM`；调度器为 eco=1 进程装配含 `AT_RANDOM`、`AT_EXECFN` 的辅助向量；`execve` 对带 `PT_INTERP` 的动态 ELF 改走 `/mp/linux_ld.so`，`clone` 无 `CLONE_VM` 时按 fork 复制，`wait4` 持续等待子进程退出事件；新增原生行槽 400（按 Linux ABI 加载）和槽 401（原生等待 Linux 子进程）。内核同时修了 ELF 新页未整页清零、低地址 `MAP_FIXED` 的 VMA 提示路径、`ShootdownFence` 未清本地 TLB。
+- 链接失败根因：内核 `kernel/modules/x86_64/components/fs/fs_vfs.cpp` 的 `vfs_seek` 把偏移夹回当前 `file_size`。BFD 为写节头先 seek 到 624、64、848，却分别拿到 0、31、740，导致 `as` 把段写到错误位置，对象文件被截成 1636 字节（缺最后 108 字节节头），`ld` 报 `file too short`。改为有符号计算目标偏移并以 `SEEK_SET` 交给文件系统、允许越过 EOF 后，对象恢复 1744 字节，链接通过。
+- 桌面：开始菜单 `Linux GCC` 项从 `/mp/linux_gcc.elf` 改为 `/mp/gcc`；`SpawnLinuxApp` 经槽 400 传入 `/mp/linux_ld.so`、编译参数和 `LD_LIBRARY_PATH/HOME/PATH/TMPDIR=/mp`，编译输出走串口。工具链二进制不随仓库分发，测试盘需预先放入 `/mp`。
+- 探针：`ssfl_probe.c` 新增越过 EOF 的 `lseek` 返回值与随后 `pread64` 的位置校验，防止 `vfs_seek` 夹回问题回归；QEMU 实测 `PROBE_SUMMARY passed=68`、`PROBE_FAILED=0`、`PROBE_PASS`。
+- 验证：SSFL `make`、`make check` 通过；桌面 `make -C programs/desktop` 通过；ISO 重建后 QEMU `-m 512` 下真实 GCC 编译与产物运行通过；探针 68 项通过。256 MiB 内存下 `ld` 加载 libbfd 会物理页不足，需 512 MiB。
+- 文档：`SSFL/README.md` 与 `docs/skylinesystem/ssfl-linux.md` 更新为拆分后的目录、真实 GCC 链路、`sys_load`/auxv/`vfs_seek` 说明和 68 项探针口径。
+- 边界：真实 GCC 文件来自宿主工具链，仓库不打包；目前验证范围是无 libc 的 `-nostdinc -nostdlib -static -no-pie` 程序，带系统头文件和 crt 对象的完整 `gcc hello.c` 尚未验证；桌面 Linux GCC 窗口只显示 chrome，编译器输出走串口。

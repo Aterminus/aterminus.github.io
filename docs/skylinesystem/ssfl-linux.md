@@ -15,7 +15,7 @@ SSFL 是一个独立仓库（[Aterminus/SSFL](https://github.com/Aterminus/SSFL)
 
 `eco=1` 是 Linux 兼容行。SSFL 模块 init 阶段调用 `KmodEcoRegisterTable(KMOD_ECO_LINUX, "kernel.ssfl.linux", g_ssfl_eco_table, KMOD_ECO_SYSCALL_MAX)` 整行注册，内核会校验模块存在且具备 `KMOD_CAP_SYSCALL_IMPL`、条目数在 1 到 512 之间、至少有一个非空表项，并记录行所有者和非空项数。已被别的模块占用的行返回 `-EEXIST`，同一模块可以整行重注册覆盖旧内容。非 0 行调用前检查行所有者并进入模块 epoch，空槽或越界号返回 `-ENOSYS`；模块卸载、撤销导出或注册新行失败时，治理层把该模块名下的非原生行整行清空。
 
-Linux x86_64 系统调用表在 WSL 的 `/usr/include/x86_64-linux-gnu/asm/unistd_64.h` 里一共 373 项，编号从 0 到 127，再到 128 到 461 之间的各项，最高到 461。`ssfl_linux.cpp` 为这 373 个调用号各生成一个 `ssfl_eco_entry_<号>` 处理入口，`ssfl_syscall_table.cpp` 把它们按 Linux 调用号填进 512 项的 `g_ssfl_eco_table`，其余列是 `nullptr`。低号和 200、210 到 214 这些以前要避开动态槽占用的编号，现在都只是 eco=1 行里的不同列，彼此不会冲突。
+Linux x86_64 系统调用表在 WSL 的 `/usr/include/x86_64-linux-gnu/asm/unistd_64.h` 里一共 373 项，编号从 0 到 127，再到 128 到 461 之间的各项，最高到 461。模块源码已经按职责拆开：`ssfl_entries.cpp` 为这 373 个调用号各生成一个 `ssfl_eco_entry_<号>` 处理入口，`ssfl_syscall_table.cpp` 把它们按 Linux 调用号填进 512 项的 `g_ssfl_eco_table`，其余列是 `nullptr`；`ssfl_core.cpp` 管模块初始化和原生入口，`ssfl_vfs.cpp`、`ssfl_fileops.cpp`、`ssfl_mem.cpp`、`ssfl_proc.cpp` 分别承担虚拟文件地址层、描述符与目录项操作、内存映射、进程与管道逻辑。低号和 200、210 到 214 这些以前要避开动态槽占用的编号，现在都只是 eco=1 行里的不同列，彼此不会冲突。
 
 SSFL 不再注册 239 个动态直连槽，也没有 511 网关和 `rbx` 转存调用号的约定。用户态 `ssfl_linux_call(nr, a0..a5)` 与 `ssfl_linux_direct(nr, a0..a5)` 都在 eco=1 下按 Linux 寄存器约定发 `syscall`，`rax` 就是调用号，内核直接从第 1 行取对应列。启动日志为：
 
@@ -30,7 +30,7 @@ SSFL 不再注册 239 个动态直连槽，也没有 511 网关和 `rbx` 转存�
 
 ## 用到的内核接口
 
-`ssfl_linux.cpp` 的清单名是 `kernel.ssfl.linux`，版本 `1.0.0`，启动时加载。它声明依赖 `kernel.fs.vfs`、`kernel.fs.ext4`、`kernel.fs.fatfs`、`kernel.time.pit`、`kernel.time.rtc`、`kernel.syscall.proc`，实际导入分为五类：
+模块的清单名是 `kernel.ssfl.linux`，版本 `1.0.0`，启动时加载；实现分散在 `SSFL/module/` 下的多个源文件里，由 `ssfl_internal.h` 共享声明。它声明依赖 `kernel.fs.vfs`、`kernel.fs.ext4`、`kernel.fs.fatfs`、`kernel.time.pit`、`kernel.time.rtc`、`kernel.syscall.proc`，实际导入分为五类：
 
 - 内核已有导出：`Schedule::this_proc`、`Schedule::this_thread`、`Schedule::Sleep`、`Schedule::Yield`、`Schedule::Exit`、`Schedule::ForkProcess`、`Schedule::ForkThread`、`Schedule::PAUSE`、`Schedule::Resume`、`Schedule::ConsumeChildExitEvent`、`VMM::Alloc`、`VMM::Free`、`VMM::UserAccess::CopyToUser`、`VMM::UserAccess::CopyFromUser`、`VMM::VMA` 的查找/添加/拆分/移除、`Serial::_Write`、`kmalloc`、`kfree`、`printf_`、`KmodSeatRandomFill`，以及内核导出表里的 `sys_load` 和 `sys_launch`。
 - `kernel.eco.v1` 契约：`KmodEcoRegisterTable`，在模块 init 时把 512 项表行整行注册到 eco=1。
@@ -79,7 +79,7 @@ SSFL 不再注册 239 个动态直连槽，也没有 511 网关和 `rbx` 转存�
 
 `pipe` 和 `pipe2` 维护全局 8 条管道，每条 4 KiB 环形缓冲，两个端口各有引用计数。`O_NONBLOCK` 和 `O_CLOEXEC` 生效：非阻塞读空返回 `-EAGAIN`，写端全部关闭且缓冲排空后读到 0，无读端写入返回 `-EPIPE`。`close` 减引用，`dup` 和 `fork` 增引用。
 
-`fork` 和 `vfork` 走内核已有的暂停、`Schedule::ForkProcess`、`Schedule::ForkThread`、恢复流程，同时复制父进程在 SSFL 里的逻辑描述符表、当前目录、umask 和管道端口引用；`clone` 在不带 `CLONE_VM` 时退回这条路径。`exit` 和 `exit_group` 调用 `Schedule::Exit`；`wait4` 消费 `Schedule::ConsumeChildExitEvent` 的退出事件。`execve` 不再返回 `-ENOSYS`：它调用内核 `sys_load` 把用户态可执行文件装入当前进程，再用 `sys_launch` 启动并等待退出；`sys_load` 自己检查 `caller->IsTrusted`，非可信进程调用会得到 `-EPERM`。`kill`、`tgkill`、`tkill` 只处理发给自己进程的请求，`pause`、`alarm`、`getitimer` 做成可返回的简化实现。
+`fork` 和 `vfork` 走内核已有的暂停、`Schedule::ForkProcess`、`Schedule::ForkThread`、恢复流程，同时复制父进程在 SSFL 里的逻辑描述符表、当前目录、umask 和管道端口引用；`clone` 在不带 `CLONE_VM` 时退回这条路径。`exit` 和 `exit_group` 调用 `Schedule::Exit`；`wait4` 消费 `Schedule::ConsumeChildExitEvent` 的退出事件，阻塞模式一直让出到事件到达，`WNOHANG` 没有事件时返回 0。`execve` 对带 `PT_INTERP` 的动态 ELF 会改走 `/mp/linux_ld.so`，把新 argv/envp 放到旧用户栈 scratch 页后调用 `sys_load` 和 `sys_launch`，然后等待子进程退出并传递退出码。`sys_load` 对生态编号 1 的进程放开二次加载，原生行仍保留 `caller->IsTrusted` 检查；它同时为 eco=1 读取 ELF 程序头，记录 `AT_PHDR`、`AT_PHENT`、`AT_PHNUM`，调度器装配用户栈时再补上 `AT_PAGESZ`、`AT_ENTRY`、`AT_RANDOM`、`AT_EXECFN` 等辅助向量。`kill`、`tgkill`、`tkill` 只处理发给自己进程的请求，`pause`、`alarm`、`getitimer` 做成可返回的简化实现。
 
 进程身份类调用（`getpid`、`gettid`、`getppid`、`getuid`、`geteuid`、`getgid`、`getegid`、`getpgrp`、`getpgid`、`getsid`、`setpgid`、`setsid`、`setuid`、`setgid`、`setreuid`、`setregid`、`setresuid`、`setresgid`、`getresuid`、`getresgid`、`getgroups`、`setgroups`、`setfsuid`、`setfsgid`）在 Skyline 上没有多用户模型，统一返回 0 或空组。
 
@@ -101,16 +101,16 @@ SSFL 不再注册 239 个动态直连槽，也没有 511 网关和 `rbx` 转存�
 
 这些调用目前明确返回 `-ENOSYS`：`io_uring_setup`、`socket`、`socketpair`、`bind`、`connect`、`listen`、`accept`、`accept4`、`sendto`、`recvfrom`、`sendmsg`、`recvmsg`、`shutdown`、`setsockopt`、`getsockopt`。`ioctl` 返回 `-ENOTTY`。
 
-所以这套兼容层能跑通静态链接、只依赖基础文件、内存、时间、管道和进程调用的探测程序，也补上了运行简易 Linux GCC 所需的一组文件、管道、重定向和 fork/exec 调用；它不是完整的 Linux 用户态。虚拟命名空间只有 `/mp`、`/tmp`、`/dev` 和 `/proc/self` 这几块，没有 `/etc`、`/home`、`/bin`；`/dev` 只有三个设备文件和 `random` 别名，没有终端和套接字；`/proc` 只有 `self`、`self/fd`、`self/cwd`，`/proc/self/fd` 只列出 3 号及以上的描述符，标准流 0、1、2 不在里面。
+所以这套兼容层能跑通静态链接、只依赖基础文件、内存、时间、管道和进程调用的探测程序，也能驱动宿主发行版的真实 GCC 动态驱动、`cc1`、`as`、`collect2` 和 `ld` 完成一次无 libc 静态程序编译；它不是完整的 Linux 用户态，缺系统头文件和 crt 对象的常规 `gcc hello.c` 还没有验证。虚拟命名空间只有 `/mp`、`/tmp`、`/dev` 和 `/proc/self` 这几块，没有 `/etc`、`/home`、`/bin`；`/dev` 只有三个设备文件和 `random` 别名，没有终端和套接字；`/proc` 只有 `self`、`self/fd`、`self/cwd`，`/proc/self/fd` 只列出 3 号及以上的描述符，标准流 0、1、2 不在里面。
 
 另外有几个实现细节需要提前知道：
 
 - `dup` 复制目录描述符时复制当前位置，不共享游标；普通文件描述符共享同一个 VFS 句柄，最后一个引用关闭时才真正关闭 VFS 文件。
 - `/tmp` 的内容实际放在 `/mp/.ssfl_tmp`，第一次访问 `/tmp` 时创建，会出现在 `/mp` 的目录枚举里。QEMU 测试用 `-snapshot` 时这些写入不会回到磁盘镜像。
 - FAT 后端的自动分派已经写进代码并通过编译，但当前 QEMU 探针盘挂载的是 ext4，实机只实测了 ext4 挂载点的自动识别；FAT12/16/32 的下层接口由主仓库宿主测试覆盖，还没有在 QEMU 里挂一个 FAT 卷跑同一份探针。
-- 文件映射不写回，`mprotect` 不改页表权限；`clone` 只覆盖不带 `CLONE_VM` 的进程复制，线程克隆尚未实现；`execve` 复用内核的 `sys_load`/`sys_launch`，受后者的可信进程检查约束。
+- 文件映射不写回，`mprotect` 不改页表权限；`clone` 只覆盖不带 `CLONE_VM` 的进程复制，线程克隆尚未实现；`execve` 在原生行仍受内核 `sys_load` 的可信检查约束，Linux 行（eco=1）允许递归加载，动态 ELF 需要测试盘上的 `/mp/linux_ld.so`。
 - 每个进程最多 16 个状态槽，每个进程最多 32 个文件描述符，路径上限 256 字节；状态按需创建，进程退出后没有额外回收回调。
-- 普通 Linux GCC 编译的不依赖 libc 的静态探针可以直接运行，探针入口用 `__attribute__((force_align_arg_pointer))` 处理入口栈对齐，不再依赖 `-mgeneral-regs-only` 和 `-mstackrealign`。进程默认在 eco=0，Linux 低号会被 Skyline 原生行截获，例如编号 9 在那行是 `exit`；探针先在 eco=0 做预检查，再通过 `SYSCALL_ECO` 切到 eco=1，之后所有 Linux 调用都由第 1 行查表。直接链接 glibc 的静态二进制还需要入口先切 eco 或在加载器里继承 eco，仓库里还没有现成的极简 Linux GCC 二进制或自举驱动脚本，当前验证用的是宿主 GCC 编出的 freestanding Linux ABI 探针。
+- 真实 GCC 链路已经跑通：测试盘 `/mp` 放宿主发行版的动态 `gcc`、`cc1`、`as`、`ld`、`collect2`、`liblto_plugin.so`、`libbfd-2.42-system.so`、`libsframe.so.1`、`libctf.so.0`、`libjansson.so.4` 以及基础运行库，原生宿主经槽 400 以 `/mp/linux_ld.so /mp/gcc -B/mp/ -O0 -nostdinc -nostdlib -static -no-pie -fno-stack-protector -o /mp/hello_linux /mp/gcc_hello.c` 启动，`cc1` 生成汇编、`as` 生成 1744 字节对象、`collect2` 调 `ld` 链接出 9408 字节静态 ELF，运行后输出 `hello from linux gcc on skyline` 并以 42 退出。限制在于完整 `gcc hello.c` 还缺系统头文件与 crt 对象，且 QEMU 需要 512 MiB 内存，256 MiB 下 `ld` 加载 libbfd 会物理页不足。进程默认在 eco=0，Linux 低号会被 Skyline 原生行截获，例如编号 9 在那行是 `exit`；`ssfl_probe.c` 仍先在 eco=0 做预检查，再通过 `SYSCALL_ECO` 切到 eco=1。
 
 ## 构建与验证
 
@@ -130,7 +130,7 @@ make check
 [kmod] eco[1] table <- kernel.ssfl.linux (373/512)
 [ssfl] kernel.ssfl.linux ready: eco=1 table=512 entries=373 implemented=136
 [kmod] boot load: 44 requested, 44 ready, 0 failed
-[ssfl] PROBE_SUMMARY passed=66
+[ssfl] PROBE_SUMMARY passed=68
 [ssfl] PROBE_FAILED=0
 [ssfl] PROBE_PASS
 ```
@@ -141,7 +141,7 @@ make check
 - `arch_prctl` 读写 FS 基址并恢复；
 - 匿名映射、`mprotect`、`munmap`、`mremap` 扩缩、`brk` 扩堆、文件 `mmap` 读入内容；
 - 打开 `/mp/README.md` 读、`lseek`、`fstat`、关闭；新建 `/mp/ssfl_probe.txt` 写入、回读、真实 `stat` 元数据核对；
-- `statx`、`openat2`、`truncate`/`ftruncate`、`chmod`、`chown`、`utimensat`；
+- `statx`、`openat2`、`truncate`/`ftruncate`、`chmod`、`chown`、`utimensat`，以及越过 EOF 的 `lseek` 返回值和 `pread64` 位置校验（覆盖内核 `vfs_seek` 不能夹回 `file_size` 的回归）；
 - 硬链接共享 inode、符号链接创建和 `readlink`、`rename`、`unlink`、`rmdir`；
 - `pipe2` 非阻塞读写、排空后 EOF、`fork` 继承管道并回收子进程退出事件；
 - 打开 `/mp` 枚举目录，再用 64 字节小缓冲连续读取直到返回 0，确认目录位置跨调用保持；
@@ -151,6 +151,25 @@ make check
 - eco 路由：在 eco=0 验证未注册 eco 目标被拒绝并切到 eco=1，随后直接用 Linux 低号 `getpid`、`fork`、`wait4`、`exit`，孙进程继承 eco=1 并正常退出，父进程也在 eco=1 下回收子进程。
 
 探针运行日志里 `Yield under spinlock` 出现 0 次，`STALL WATCHDOG` 出现 0 次；不带探针的桌面启动也通过了 `res/scripts/test/qemu_smoke.sh`，启动模块数显示为 44。主仓库的 `qemu_smoke.sh` 把模块数断言改成同时接受 43 和 44，CI 没有 SSFL 目录时仍检查 43。
+
+## 真实 Linux GCC 实测
+
+`SSFL/tests/gcc_compile_launcher.c` 是原生宿主，用 `x86_64-linux-gnu-gcc -O2 -nostdlib -static -no-pie -fno-pie -fno-stack-protector -ffreestanding -Wl,--build-id=none` 编译后放进测试盘 `/hw.elf`。桌面启动会把它当作窗口程序拉起，它通过槽 400 启动 `/mp/linux_ld.so`，再让真实 GCC 编译 `/mp/gcc_hello.c`，通过槽 401 等编译进程结束，然后运行生成的 `/mp/hello_linux` 并检查退出状态。QEMU 以 `-m 512` 启动时的串口结果：
+
+```text
+[gcccompile] spawn real gcc gcc_hello.c -> hello_linux
+[gcccompile] gcc_pid=6
+[gcccompile] gcc_status=0
+[gcccompile] gcc_wait=6
+[gcccompile] run compiled linux binary
+[gcccompile] hello_pid=19
+hello from linux gcc on skyline
+[gcccompile] hello_wait=19
+[gcccompile] hello_status=10752
+[gcccompile] PASS
+```
+
+中途卡住的直接原因在内核 `kernel/modules/x86_64/components/fs/fs_vfs.cpp` 的 `vfs_seek`：它算完偏移后把结果夹回当前 `file_size`。BFD 写对象文件时会先 seek 到 624、64、848 这些尚未写到的位置，旧实现分别返回 0、31、740，后续写入全部错位，对象文件只剩 1636 字节，缺掉最后 108 字节的节头表，`ld` 报 `file too short`。改成有符号计算目标偏移、直接以 `SEEK_SET` 交给文件系统并允许越过 EOF 后，对象恢复为 1744 字节，整个链接阶段通过。桌面开始菜单的 `Linux GCC` 项已经改指向 `/mp/gcc`，`SpawnLinuxApp` 用同一组参数经槽 400 启动；工具链二进制由测试盘提供，不进入仓库。
 
 ## 许可
 
