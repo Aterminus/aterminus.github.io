@@ -5,7 +5,7 @@
 
 源码：`kernel/include/arch/x86_64/schedule/syscalln.h`、`kernel/src/arch/x86_64/schedule/syscall.cpp`、`syscall/*.cpp`。
 
-SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-16 的基础调用，再加上后来补到 31 槽的新增。kmod 的固定契约表现在是 0..31（32 项，没有保留空洞）；槽 32 是保留区 32..63 里的一个 Tier0 调试入口，33 是 `SYSCALL_ECO` 生态编号控制槽，34..63 仍未定义。寄存器约定以 `lib/base/arch/x86_64/syscall.c` 和各调用在 `syscall/` 下的实现为准，这篇文档只钉编号和语义。
+SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-16 的基础调用，再加上后来补到 31 槽的新增。kmod 的固定契约表现在是 0..31（32 项，没有保留空洞）；槽 32 是保留区 32..63 里的一个 Tier0 调试入口，33 是 `SYSCALL_ECO` 生态编号控制槽，34 是 `SYSCALL_VPERM` 虚拟权限管理槽，其余保留槽仍未定义。寄存器约定以 `lib/base/arch/x86_64/syscall.c` 和各调用在 `syscall/` 下的实现为准，这篇文档只钉编号和语义。
 
 2026-11 新增：固定槽 22 = `mkdir`（`ext4_dir_mk`，Setup 用来建 `/mp/system`），固定槽 23 = `readdir`（`ext4_dir_open` / `ext4_dir_entry_next`，Explorer 用来枚举真正的 ext4 目录），固定槽 31 = `child_event`（桌面排空子进程退出事件，取代 500ms 一次的 `sys_kill(pid,0)` 轮询），以及保留调试槽 32 = `sched_ctl`（见 §1）。
 
@@ -32,7 +32,15 @@ SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-1
 |---|---|---|
 | 33 | `SYSCALL_ECO` | `(op, arg)`：op 0 = 查询当前进程 `eco`；op 1 = 设置 `eco=arg`，目标行未注册返回 `-ENOSYS`；op 2 = 查询目标行是否已注册并就绪，返回 0 或 1；其余 op 或越界参数返回 `-EINVAL`。 |
 
-`eco` 是进程描述符里的行号，默认 0。`syscall_handler` 完成用户 RIP 检查后统一执行 `frame->rax = KmodEcoDispatch(current->eco, frame)`：第 0 行的固定槽和动态槽装治理哨兵，遇哨兵进 `KmodSyscallEntry(frame)`；第 1 行由 SSFL 通过 `KmodEcoRegisterTable` 注册 373 个 Linux 调用入口。`fork` 和 `sys_load` 创建的新进程继承父进程的 `eco`。切到非 0 行后 33 号按该行的语义解释（Linux 行是 `dup2`），没有切回 0 的入口。`kernel.eco.v1` 契约导出 `KmodEcoRegisterTable(eco, module_name, entries, count)`，要求模块具备 `KMOD_CAP_SYSCALL_IMPL`，行所有者唯一，整行可重注册覆盖，模块卸载或撤销时整行清空；空槽或越界调用号返回 `-ENOSYS`。
+`eco` 是进程描述符里的行号，默认 0。`syscall_handler` 完成用户 RIP 检查后统一执行 `frame->rax = KmodEcoDispatch(current->eco, frame)`：第 0 行的固定槽和动态槽装治理哨兵，遇哨兵进 `KmodSyscallEntry(frame)`；第 1 行由 SSFL 通过 `KmodEcoRegisterTable` 注册 373 个 Linux 调用入口。`fork` 和 `sys_load` 创建的新进程继承父进程的 `eco`。切到非 0 行后 33 号按该行的语义解释（Linux 行是 `dup2`），没有切回 0 的入口。
+
+### 调试：虚拟权限管理（34）
+
+| # | 名称 | 语义 |
+|---|---|---|
+| 34 | `SYSCALL_VPERM` | `(op, a1, a2, ...)`：op 0 = 读自身 vperm 与行策略；op 1 = 查询指定 eco 行策略（需模块查询位）；op 2 = 单向降权清位；op 3 = 落权到指定域（仅受信）；op 4 = 审计环快照（仅受信）；op 5 = 审计计数（仅受信）。位布局、行策略与默认域掩码见 [vperm.md](vperm.md)。 |
+
+`kernel.eco.v1` 契约导出 `KmodEcoRegisterTable(eco, module_name, entries, count)`，要求模块具备 `KMOD_CAP_SYSCALL_IMPL`，行所有者唯一，整行可重注册覆盖，模块卸载或撤销时整行清空；空槽或越界调用号返回 `-ENOSYS`。
 
 桌面的 `[perf]` 行还会追加 `preempt=<req>/<fires>/<self>/<ipi>/<consumed>/<tick>`（op 4..9）、`wake=<avg_us>/<max_us>`（op 10..12）、`ipi=<avg_us>/<max_us>`（op 13..15）、`cursor=<avg_us>/<max_us>` 和 `csleep=<avg_us>/<max_us>`（用户态光标延迟：总耗时，以及睡眠返回那一段）、`slow=<n20>/<n50>`（超过 20/50 ms 的光标事件数）、`tgap=<avg_us>/<max_us>`（op 19..21）、`sslow=<count>`（op 23）。一次实机启动就能看出请求是跨 CPU（IPI）还是同 CPU（need_resched）、`CheckPreempt` 有没有把它转成自发 IPI、挂起标志有多少是在 `Switch` 入口还是 PIT tick 的 `Yield` 里被消费的，以及两条唤醒→消费路径各自多长。`hw` 探针也会故意走跨 CPU 路径：QEMU 上 `[hw] ipi_lat: sent=3 n=3 avg_us=113 max_us=212`（经 op 16/18/13..15/17）。
 
@@ -109,5 +117,5 @@ f|<name>\n     普通文件
 
 - 故意薄。没有信号投递（`syscall/signal.cpp` 是桩），没有完整 socket 家族，没有 futex。那些策略在用户态。
 - 机制最小：线程、内存映射、文件、sysinfo。窗口系统、合成器、shell 全在用户态拼。
-- 编号区间保持稳定。0..31 固定契约已满；槽 32 是 Tier0 调试入口，槽 33 是 `SYSCALL_ECO`，34..63 未定义，所以新调用不能插进已有编号——重编过的用户 ELF 会调到错误的入口。
+- 编号区间保持稳定。0..31 固定契约已满；槽 32 是 Tier0 调试入口，槽 33 是 `SYSCALL_ECO`，槽 34 是 `SYSCALL_VPERM`，35..63 未定义，所以新调用不能插进已有编号——重编过的用户 ELF 会调到错误的入口。
 - 分发只有一条路径：`syscall_handler` 查二维全局表 `g_eco_syscall_table[eco][nr]`，行号来自 `proc_t::eco`。`eco=0` 原生行靠治理哨兵接回 `KmodSyscallEntry`，非 0 行由模块整行注册并在模块 epoch 内调用表项。
