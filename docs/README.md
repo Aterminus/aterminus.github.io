@@ -3,7 +3,7 @@
 
 # SkylineSystem 文档
 
-这里是 42 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
+这里是 43 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
 
 **从这里开始读：**[文档地图](skylinesystem/README.md) ·
 [架构与启动流程](skylinesystem/architecture.md) ·
@@ -59,7 +59,7 @@
 | [xHCI 枚举深度](skylinesystem/xhci-roadmap.md) | 集线器、HID 描述符与 EP0 最大包长（审计 C12）。 |
 | [输入链路修复](skylinesystem/input-fixes.md) | 鼠标第 9 位符号位与 PS/2 键盘丢键：两个真实 bug 的定位与修复。 |
 
-## 桌面与应用（7）
+## 桌面与应用（8）
 
 | 文档 | 内容 |
 |---|---|
@@ -70,6 +70,7 @@
 | [DOOM 极限压缩（DOOM_TINY）](skylinesystem/doom-extreme.md) | 帧缓冲别名、去掉 RGBA 副本、WAD 裁剪与 IMA-ADPCM，全部跑在 64 MiB 内。 |
 | [DOS 虚拟机](skylinesystem/dosvm.md) | 单核可逆退出 IA-32e，在桌面窗口里跑 16 位程序。 |
 | [Linux 图形程序桌面窗口（skygui）](skylinesystem/skygui-linux-apps.md) | eco=1 Linux 程序经调用号 335 与原生桥槽 403 把 ARGB8888 内容挂进桌面 WM：协议、事件环、演示程序打包与冒烟门禁。 |
+| [X11 / Wayland 协议兼容层](skylinesystem/x11-wayland.md) | 标准 AF_UNIX 套接字上的真实 X11 Core / Wayland wire 子集：服务端经 335 建窗合成，槽 402 tool_id 2..5 拉起两套栈，SCM_RIGHTS 共享 memfd 与已知边界。 |
 
 ## 稳定性与调试（7）
 

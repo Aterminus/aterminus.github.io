@@ -42,6 +42,19 @@ SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-1
 
 `kernel.eco.v1` 契约导出 `KmodEcoRegisterTable(eco, module_name, entries, count)`，要求模块具备 `KMOD_CAP_SYSCALL_IMPL`，行所有者唯一，整行可重注册覆盖，模块卸载或撤销时整行清空；空槽或越界调用号返回 `-ENOSYS`。
 
+### SSFL eco=1 行内原生槽（400/401/402/403）
+
+除 Linux 标准调用号外，SSFL 在 eco=1 行内注册了四个供原生桌面调用的原生入口（细节见 [ssfl-linux.md](ssfl-linux.md) 原生启动槽一节与 [skygui-linux-apps.md](skygui-linux-apps.md)）：
+
+| 槽 | 名称 | 语义 |
+|---|---|---|
+| 400 | `ssfl_spawn_linux_entry` | 接受 ELF 路径与参数，完成动态重定向、辅助向量重写和 eco 切换后启动 Linux 子进程 |
+| 401 | `ssfl_wait_child_entry` | 原生宿主等待 Linux 子进程退出 |
+| 402 | `ssfl_launch_tool_entry` | 通用外部工具入口，按 `tool_id` 分派：0 GCC 工具链、1 `linuxgui_demo`、2 `x11_server`、3 `wayland_server`、4 `x11_demo`、5 `wayland_demo`；其余 `tool_id` 返回 `-EINVAL` |
+| 403 | 桌面原生桥 | 供 desktop 枚举在册窗口、投递输入、请求关闭、强制回收与投递焦点事件 |
+
+402 的 `tool_id` 2..5 对应 X11 / Wayland 协议栈四个静态 ELF，套接字路径、协议子集与 `SCM_RIGHTS` 共享内存见 [x11-wayland.md](x11-wayland.md)。
+
 桌面的 `[perf]` 行还会追加 `preempt=<req>/<fires>/<self>/<ipi>/<consumed>/<tick>`（op 4..9）、`wake=<avg_us>/<max_us>`（op 10..12）、`ipi=<avg_us>/<max_us>`（op 13..15）、`cursor=<avg_us>/<max_us>` 和 `csleep=<avg_us>/<max_us>`（用户态光标延迟：总耗时，以及睡眠返回那一段）、`slow=<n20>/<n50>`（超过 20/50 ms 的光标事件数）、`tgap=<avg_us>/<max_us>`（op 19..21）、`sslow=<count>`（op 23）。一次实机启动就能看出请求是跨 CPU（IPI）还是同 CPU（need_resched）、`CheckPreempt` 有没有把它转成自发 IPI、挂起标志有多少是在 `Switch` 入口还是 PIT tick 的 `Yield` 里被消费的，以及两条唤醒→消费路径各自多长。`hw` 探针也会故意走跨 CPU 路径：QEMU 上 `[hw] ipi_lat: sent=3 n=3 avg_us=113 max_us=212`（经 op 16/18/13..15/17）。
 
 ## 2. 调用表
