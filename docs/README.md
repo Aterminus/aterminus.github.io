@@ -21,6 +21,7 @@
 | [架构与启动流程](skylinesystem/architecture.md) | 分层、目录结构，以及从 SkylineBoot 到第一个用户态 ELF 的启动路径。 |
 | [SkylineBoot 引导器](skylinesystem/skylineboot.md) | BIOS/UEFI 两套引导链路、SBP v1 协议、`/boot/skyboot.cfg`、ISO/HDD 镜像布局与已知边界。 |
 | [内核组件构建说明](skylinesystem/kernel-build.md) | 三条构建流水线：Tier 0 核心、40 个 component `.ko`、`modules.saf` 打包，以及新增组件的步骤。 |
+| [CMake 构建入口与 menuconfig](skylinesystem/build-cmake-menuconfig.md) | 顶层 CMake 聚合目标、配置文件查找优先级、menuconfig schema 项与生成头文件链路、自测门禁与已知边界。 |
 
 ## 内核结构与模块（8）
 
@@ -34,6 +35,7 @@
 | [动态链接（共享 lib）实施方案](skylinesystem/dynamic-linking-plan.md) | 共享库动态链接的实施方案与进度：加载器、重定位、符号可见性、分阶段落地。 |
 | [客户端动态链接：当前卡点与下一步](skylinesystem/dynamic-clients-plan.md) | 为什么客户端不能用 `-pie`，以及把动态链接推进到用户态程序的下一步。 |
 | [跨生态虚拟权限系统（vperm）](skylinesystem/vperm.md) | 48 位权限位布局、eco=0/eco=1 行策略、分派强制点、管理槽 34、预定义域掩码与审计计数。 |
+| [凭据（uid/gid）与文件权限](skylinesystem/uid-gid-vperm.md) | `kernel.cred.v1` 契约导入与回退、进程身份镜像、102..123 凭据调用规则、属主/属组/其他位 R/W/X 矩阵、与 vperm 的分工及已知边界。 |
 
 ## 核心子系统（6）
 

@@ -55,6 +55,10 @@ SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-1
 
 402 的 `tool_id` 2..5 对应 X11 / Wayland 协议栈四个静态 ELF，套接字路径、协议子集与 `SCM_RIGHTS` 共享内存见 [x11-wayland.md](x11-wayland.md)。
 
+### eco=1 行内凭据调用（102..123）
+
+SSFL 在 Linux 兼容行内把 uid/gid 凭据类调用接到内核 cred 上：`getuid`/`getgid`/`geteuid`/`getegid`/`getresuid`/`getresgid` 先从内核同步再返回本地身份；`setuid`/`setgid`/`setreuid`/`setregid`/`setresuid`/`setresgid`/`setfsuid`/`setfsgid`/`setgroups`/`getgroups` 按 UNIX 规则校验后改本地状态再提交内核。凭据镜像布局、root 与非 root 判定、附加组上界、文件属主/属组权限矩阵，以及与 vperm 门禁的分工，见 [uid-gid-vperm.md](uid-gid-vperm.md)。
+
 桌面的 `[perf]` 行还会追加 `preempt=<req>/<fires>/<self>/<ipi>/<consumed>/<tick>`（op 4..9）、`wake=<avg_us>/<max_us>`（op 10..12）、`ipi=<avg_us>/<max_us>`（op 13..15）、`cursor=<avg_us>/<max_us>` 和 `csleep=<avg_us>/<max_us>`（用户态光标延迟：总耗时，以及睡眠返回那一段）、`slow=<n20>/<n50>`（超过 20/50 ms 的光标事件数）、`tgap=<avg_us>/<max_us>`（op 19..21）、`sslow=<count>`（op 23）。一次实机启动就能看出请求是跨 CPU（IPI）还是同 CPU（need_resched）、`CheckPreempt` 有没有把它转成自发 IPI、挂起标志有多少是在 `Switch` 入口还是 PIT tick 的 `Yield` 里被消费的，以及两条唤醒→消费路径各自多长。`hw` 探针也会故意走跨 CPU 路径：QEMU 上 `[hw] ipi_lat: sent=3 n=3 avg_us=113 max_us=212`（经 op 16/18/13..15/17）。
 
 ## 2. 调用表
@@ -130,5 +134,5 @@ f|<name>\n     普通文件
 
 - 故意薄。没有信号投递（`syscall/signal.cpp` 是桩），没有完整 socket 家族，没有 futex。那些策略在用户态。
 - 机制最小：线程、内存映射、文件、sysinfo。窗口系统、合成器、shell 全在用户态拼。
-- 编号区间保持稳定。0..31 固定契约已满；槽 32 是 Tier0 调试入口，槽 33 是 `SYSCALL_ECO`，槽 34 是 `SYSCALL_VPERM`，35..63 未定义，所以新调用不能插进已有编号——重编过的用户 ELF 会调到错误的入口。
+- 编号区间保持稳定。0..31 固定契约已满；槽 32 是 Tier0 调试入口，槽 33 是 `SYSCALL_ECO`，槽 34 是 `SYSCALL_VPERM`，35..63 保留给后续原生扩展，所以新调用不能插进已有编号——重编过的用户 ELF 会调到错误的入口。eco=1 Linux 行的编号（102 起）走 SSFL 整行注册，不在原生 0..63 区间内。
 - 分发只有一条路径：`syscall_handler` 查二维全局表 `g_eco_syscall_table[eco][nr]`，行号来自 `proc_t::eco`。`eco=0` 原生行靠治理哨兵接回 `KmodSyscallEntry`，非 0 行由模块整行注册并在模块 epoch 内调用表项。

@@ -23,6 +23,8 @@ SkylineSystem 是一个从零写起的 x86_64 操作系统：启动路径、调�
 - [架构与启动流程](docs/skylinesystem/architecture.md) —— 想读内部实现，从这里开始
 - [SkylineBoot 引导器](docs/skylinesystem/skylineboot.md) —— BIOS/UEFI 引导链路、SBP v1 协议与镜像布局
 - [X11 / Wayland 协议兼容层](docs/skylinesystem/x11-wayland.md) —— 标准 AF_UNIX 套接字 + 真实协议子集经 skygui 通道挂上桌面
+- [凭据（uid/gid）与文件权限](docs/skylinesystem/uid-gid-vperm.md) —— 进程身份镜像、UNIX 属主/属组权限矩阵，与 vperm 调用门禁的分工
+- [CMake 构建入口与 menuconfig](docs/skylinesystem/build-cmake-menuconfig.md) —— 顶层构建目标、配置项与生成头文件链路
 - [目标状态](docs/skylinesystem/goal-status.md) —— 目标、清单和还欠着的账
 
 ```text
