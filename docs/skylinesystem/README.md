@@ -21,6 +21,7 @@
 | [ssfl-linux.md](./ssfl-linux.md) | SSFL 纯模块 Linux 系统调用兼容层：二维全局系统调用表（eco=1 整行注册 373 项、512 槽）、固定槽不动、VFS 自动识别 SkyExt4/SkyFAT、真实元数据 `stat`/`statx`、管道、`fork`/`execve`、虚拟文件地址层（`/mp`、`/tmp`、`/dev`、`/proc/self`）、套接字环回、SysV IPC、POSIX 消息队列、354 个有效入口、清单审计与 88 项 QEMU 探针验证 | `SSFL/`（独立 MIT 仓库） |
 | [kernel-build.md](./kernel-build.md) | 构建流水线：Tier 0 + 共享实现库、40 个组件 `.ko`（`KMOD_COMPONENT_AS_KO`）、18 个 demo `.ko`、modules.saf 打包、`kernel.component.v1` 导出、ISO 布局、新增组件步骤、验证门禁 | `Makefile`、`kernel/Makefile`、`tools/make_modules_saf.c`、`kernel/include/kmod/` |
 | [build-cmake-menuconfig.md](./build-cmake-menuconfig.md) | CMake 单一构建入口：聚合目标、配置文件查找优先级、menuconfig 工具与 schema 项、生成头文件链路、自测门禁与已知边界 | `CMakeLists.txt`、`cmake/SkyConfig.cmake`、`tools/menuconfig/menuconfig.cpp`、`config/schema.txt` |
+| [aarch64.md](./aarch64.md) | aarch64 bring-up：已落地的 PL011 串口与 framebuffer 探测、WSL 交叉编译与 QEMU `-M virt` 串口冒烟、ELF 直启启动链与地址布局、与 x86_64 的差异、未完成项清单 | `kernel/src/arch/aarch64/`、`cmake/toolchain-aarch64.cmake`、`res/scripts/build-aarch64.sh`、`res/scripts/qemu-aarch64-smoke.sh` |
 | [uid-gid-vperm.md](./uid-gid-vperm.md) | 凭据与文件权限：`kernel.cred.v1` 契约导入与回退、进程身份镜像、102..123 凭据调用规则、属主/属组/其他位 R/W/X 矩阵、chmod/chown 与父目录门禁、userdb/会话口径、宿主测试与已知边界 | `SSFL/module/ssfl_core.cpp`、`ssfl_misc.cpp`、`ssfl_vfs.cpp`、`ssfl_fileops.cpp`、`tests/uidgid/` |
 | [lua-desktop.md](./lua-desktop.md) | LuaJIT 2.1（`lib/bin/luajit.so`）上的桌面 Lua 主题脚本：`wallpaper` framebuffer 变量（addr/width/height/pitch 及绘制方法）、`sky.set_window_style`、`sky.set_dialog_style` 对话框皮肤、`sky.set_desktop_policy` 外壳策略（Windows/macOS 预设、主栏/程序坞/控制键/强调色）、Lua 5.1 语法注意点（`bit.*`）、freestanding 构建参数、libc 增补、QEMU 截图/串口门禁 | `lib/luajit/`、`programs/desktop/lua_glue.cpp`、`programs/desktop/sky_policy.{h,cpp}`、`programs/desktop/sky_style.{h,cpp}`、`programs/desktop/desktop.lua`、`lib/stdc/`、`tests/stdc/` |
 | [desktop-features.md](./desktop-features.md) | Setup 安装整套系统（SKYOS1/LZ4 包、mkdir syscall 22、`/mp/system` manifest）、Settings 与 Lua 主题、WM 真实对话框协议与 Notepad 接入、Win11/Fluent 浅色对话框与鼠标交互、Settings/Explorer/Open File 目录搜索框与滚动条、Notepad 内容区垂直滚动、桌面外壳机制/策略分离（Windows/macOS 切换）、WM z 序焦点与最小化保留最大化、子进程退出事件（syscall 31）、64MB 低内存策略、AHCI/ext4 SMP 修复 | `programs/installer/`、`programs/settings/`、`programs/explorer/`、`programs/notepad/`、`programs/desktop/`、`programs/PureDOOM/`、`lib/include/graphic/winstyle.h` |
@@ -62,6 +63,6 @@
 
 SkylineSystem 不跟 POSIX/Linux ABI 走。接口是按「现代桌面内核需要什么」设计的，由此带来几处反复出现的取舍：
 
-* **只做一个架构，但做透。** 只支持 x86_64。aarch64/RISC-V/LoongArch 只有构建参数，移植并不存在。
+* **先把一个架构做透，再开第二条通道。** x86_64 是已验证主线；aarch64 处于 bring-up 阶段（串口/探测/构建脚本先行，启动里程碑与 SMP、用户态未验证）；RISC-V/LoongArch 只有构建参数。
 * **机制在内核，策略在用户态。** 窗口装饰、合成策略和 shell 都在用户态。内核提供共享帧、线程和 sysinfo，到此为止。
 * **合成永远不会被转圈等待的客户端卡住。** 用户态一个 `for(;;)` 死循环不会拖住鼠标和屏幕，主要靠光标有自己的图层、合成器也不依赖客户端进度。调度器的执行进度反馈（默认 AUTO：有 PMU 就用 PMU，没有就关掉；RIP 只在显式设置时启用）只改时间片长度，别的什么都不动（`scheduler.md` 里写清了它**不做**什么）。

@@ -3,7 +3,7 @@
 
 # SkylineSystem 文档
 
-这里是 43 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
+这里是 46 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
 
 **从这里开始读：**[文档地图](skylinesystem/README.md) ·
 [架构与启动流程](skylinesystem/architecture.md) ·
@@ -47,6 +47,12 @@
 | [SMP：多核启动与 per-CPU 状态](skylinesystem/smp.md) | AP 拉起、per-CPU 数据段与 GS 基址、XSave，以及 SMAP/SMEP 如何打开。 |
 | [系统调用 ABI（不是 POSIX）](skylinesystem/syscall.md) | 槽位布局、固定 0..31 契约、生态切换槽 33 与权限管理槽 34，以及这套非 POSIX ABI 的返回值规则。 |
 | [PMU：退休指令数](skylinesystem/pmu.md) | 把退休指令数当作调度器的进度信号：CPUID 解码、固定计数器、自检与回退。 |
+
+## 架构移植（1）
+
+| 文档 | 内容 |
+|---|---|
+| [aarch64 bring-up](skylinesystem/aarch64.md) | aarch64 通道的落地边界：PL011 串口与 framebuffer 探测、WSL 交叉编译与 QEMU 串口冒烟、ELF 直启启动链、地址布局、与 x86_64 的差异，以及未完成项清单。 |
 
 ## 存储、网络与设备（8）
 
