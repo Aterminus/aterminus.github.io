@@ -80,7 +80,7 @@
 | `tests/uidgid` | `pass=96 fail=0`（直接编译真实内核源码） |
 | `tests/kmod` | `KMOD-TEST RESULT PASS 10/10`（cap 37 断言、sec_audit 26 断言、perm 83 断言）；ASAN 版 10/10 |
 | `tests/fs` | `skyext4_test` PASS（322 断言，新增 23）、`skyfat_test` PASS（276 断言，新增 4） |
-| SSFL CI audit | `[OK] SSFL 系统调用审计通过：374 个入口（完整 277，受限 61，简化 17，废弃 19）` |
+| SSFL CI audit | `[OK] SSFL 系统调用审计通过：374 个入口（完整 271，受限 44，简化 40，废弃 19）` |
 | SSFL CI probe | 静态编译通过；readelf：ET_EXEC、无 PT_INTERP、无 NEEDED |
 | SSFL CI spdx | 受控文件无缺失 |
 | 程序目标 | `prog_desktop` / `prog_settings` / `prog_explorer` 链接通过 |
