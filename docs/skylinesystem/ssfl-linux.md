@@ -132,15 +132,15 @@ make check
 
 用户态探针在 `SSFL/tests/ssfl_probe.c`、`SSFL/tests/ssfl_probe_ext.h` 和 `SSFL/tests/ssfl_probe_round2.h`，不依赖 libc。入口先在 eco=0 下用固定槽 24 输出预检查结果，再切到 eco=1；之后日志改走 Linux `write(1, ...)`，退出走 Linux `exit`。编译使用普通 Linux GCC 静态选项即可；探针入口带 `__attribute__((force_align_arg_pointer))`，避免 GCC 生成的 16 字节对齐 SSE 存储在入口栈上触发通用保护异常。
 
-源码级 `check()` 断言共 **140 处**：`ssfl_probe.c` 89 处、`ssfl_probe_ext.h` 29 处、`ssfl_probe_round2.h` 22 处；ext 头含 27 个唯一名分组。扩展部分含 7 个唯一名用例：`scm_rights_multi_fd`、`scm_rights_msg_ctrunc`、`memfd_mmap_lifecycle`、`tcp_multi_client_poll_timeout`、`eventfd_semaphore_drain`、`timerfd_periodic_two_reads`、`epoll_multi_fd_exist_mod`；第二轮覆盖落盘冲刷、mlock/pkey/ioprio、ptrace/unshare/setns/chroot/mount 视图、EPOLLET/ppoll 掩码/futex_waitv、seccomp、landlock、原生 AIO 与 io_uring、memfd_secret。宿主侧可用 `SSFL/tests/run_probe_checks.sh` 复现静态编译与 ELF 检查（`Type: EXEC`、无 `PT_INTERP`、无 `NEEDED`）。一键静态构建、可选注入与无头 QEMU 回归由 SSFL `tests/run_probe_qemu.sh` 和主仓 `res/scripts/test/ssfl_probe_qemu.ps1` 封装，缺测试盘时以退出码 3 跳过。
+源码级 `check()` 调用点共 **140 处**：`ssfl_probe.c` 89 处、`ssfl_probe_ext.h` 29 处、`ssfl_probe_round2.h` 22 处；其中 16 处是同一断言名的成功/回退条件分支（运行时只走一支），因此访客实跑执行 **123 条断言**。ext 头含 27 个唯一名分组。扩展部分含 7 个唯一名用例：`scm_rights_multi_fd`、`scm_rights_msg_ctrunc`、`memfd_mmap_lifecycle`、`tcp_multi_client_poll_timeout`、`eventfd_semaphore_drain`、`timerfd_periodic_two_reads`、`epoll_multi_fd_exist_mod`；第二轮覆盖落盘冲刷、mlock/pkey/ioprio、ptrace/unshare/setns/chroot/mount 视图、EPOLLET/ppoll 掩码/futex_waitv、seccomp、landlock、原生 AIO 与 io_uring、memfd_secret。宿主侧可用 `SSFL/tests/run_probe_checks.sh` 复现静态编译与 ELF 检查（`Type: EXEC`、无 `PT_INTERP`、无 `NEEDED`）。一键静态构建、可选注入与无头 QEMU 回归由 SSFL `tests/run_probe_qemu.sh` 和主仓 `res/scripts/test/ssfl_probe_qemu.ps1` 封装，缺测试盘时以退出码 3 跳过。
 
-**访客内核内探针尚未在 QEMU 实机回归**，下表为预期口径，`PROBE_SUMMARY passed=`、`PROBE_PASS` 与无 `STALL WATCHDOG`/`Yield under spinlock` 的结论需待 QEMU 镜像流程跑完后回填：
+**访客内核内探针已通过 CI 的 QEMU 实机回归**（主仓 run `52523962575` / job `162500180141`）：模块加载、探针执行与退出码均通过，无 `STALL WATCHDOG`/`Yield under spinlock`/`PANIC`/`General protection`。串口实测摘要：
 
 ```text
 [kmod] eco[1] table <- kernel.ssfl.linux (374/512)
 [ssfl] kernel.ssfl.linux ready: eco=1 table=512 entries=374 implemented=355
 [kmod] boot load: 44 requested, 44 ready, 0 failed
-[ssfl] PROBE_SUMMARY passed=<源码断言数，以实跑为准>
+[ssfl] PROBE_SUMMARY passed=123
 [ssfl] PROBE_FAILED=0
 [ssfl] PROBE_PASS
 ```

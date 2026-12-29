@@ -31,7 +31,7 @@
 | [内核模块机制（kmod）](skylinesystem/kernel-modules.md) | 私有契约型模块 ABI：manifest、ET_REL 装载、能力治理、事务化加载与热替换。 |
 | [统一 DynModule 动态链接层](skylinesystem/kernel-dynlink.md) | Tier 1/2 合并为 kdll + `modules.saf`：注入、弹出、符号解析与可信组件路径。 |
 | [实现文件迁入 .ko](skylinesystem/module-implementation-migration.md) | 把组件实现从内核镜像搬进独立 `.ko`：符号表、4K 对齐、驱动矩阵与验证。 |
-| [SSFL：内核之外的 Linux 系统调用兼容层](skylinesystem/ssfl-linux.md) | 独立仓库里的纯模块兼容层：在内核二维全局系统调用表的 eco=1 行整行注册 374 项入口，VFS 自动识别 ext4/FAT、真实文件元数据、管道、套接字环回、SysV IPC 与 POSIX 消息队列，355 个有效入口（完整 271、受限 44、简化 40），19 个废弃调用返回 `-ENOSYS`；清单审计与 140 项静态探针通过，访客内核 QEMU 探针回归尚未跑。 |
+| [SSFL：内核之外的 Linux 系统调用兼容层](skylinesystem/ssfl-linux.md) | 独立仓库里的纯模块兼容层：在内核二维全局系统调用表的 eco=1 行整行注册 374 项入口，VFS 自动识别 ext4/FAT、真实文件元数据、管道、套接字环回、SysV IPC 与 POSIX 消息队列，355 个有效入口（完整 271、受限 44、简化 40），19 个废弃调用返回 `-ENOSYS`；清单审计与 140 处静态探针调用点通过，访客内核 QEMU 探针回归实跑 123 条断言全部通过（`PROBE_SUMMARY passed=123`、`PROBE_FAILED=0`、`PROBE_PASS`）。 |
 | [动态链接（共享 lib）实施方案](skylinesystem/dynamic-linking-plan.md) | 共享库动态链接的实施方案与进度：加载器、重定位、符号可见性、分阶段落地。 |
 | [客户端动态链接：当前卡点与下一步](skylinesystem/dynamic-clients-plan.md) | 为什么客户端不能用 `-pie`，以及把动态链接推进到用户态程序的下一步。 |
 | [跨生态虚拟权限系统（vperm）](skylinesystem/vperm.md) | 48 位权限位布局、eco=0/eco=1 行策略、分派强制点、管理槽 34、预定义域掩码（`NATIVE_USER` 已剥离凭据变更位）与审计计数、统一安全审计环联动。 |
