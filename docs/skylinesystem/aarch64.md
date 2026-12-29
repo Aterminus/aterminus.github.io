@@ -3,24 +3,92 @@
 
 # aarch64 bring-up 说明
 
-> 状态：**bring-up 阶段（v1）**。本文描述 aarch64 通道当前真实落地的部分、
-> 构建/冒烟方式、启动链与内存布局，以及尚未完成的事项。除明确标注“已验证”
-> 外，其余能力仍在并行开发中，不代表已可启动。
+> 状态：**bring-up 阶段（v1，QEMU 启动里程碑已实测通过）**。本文描述 aarch64 通道
+> 当前真实落地的部分、构建/冒烟方式、启动链与内存布局，以及尚未完成的事项。
+> 除明确标注“已验证”外，其余能力仅为骨架或未接线，不代表已可用。
 
 ## 1. 当前状态
 
-- 已落地：
-  - PL011 UART 驱动（早期轮询串口，MMIO 直读直写）；
-  - framebuffer 最小探测（fw_cfg `etc/ramfb` + PCIe virtio-gpu 两路）；
-  - aarch64 交叉编译脚本、QEMU 串口冒烟脚本、GitHub Actions aarch64 门禁；
-  - 启动链、异常/GICv3、MMU bootstrap、bootinfo、SMP 桩、syscall 桩等由各
-    架构通道并行落地。
-- 尚未完成：完整内核链接与 QEMU 串口启动里程碑、SMP 多核、用户态、
-  文件系统/网络接入、framebuffer 渲染后端、完整中断与定时器策略。
-- 默认 QEMU virt 板卡不带显示设备，framebuffer 探测在无显示设备时安全
-  返回失败并打印一行提示，不导致崩溃。
+- 已落地并实测（见 §2）：
+  - 交叉编译通道：`config/aarch64.config`、`cmake/toolchain-aarch64.cmake`、根与 kernel CMake
+    的 `SKY_ARCH=aarch64` 分支，产物 `kernel/bin-aarch64/kernel`（AArch64 ELF）；
+  - 启动链：`start.S`（BSS/.boot_data 清零、早期 PL011 里程碑串、EL2→EL1）+ linker 重写
+    （低恒等 `.boot` 段 + 高半单 `PT_LOAD`，VMA/LMA 逐字节对齐）+ `init.cpp`；
+  - MMU 引导映射：4 KiB granule、4 级页表、TTBR0 低恒等 / TTBR1 高半内核 2 MiB 块 +
+    HHDM，MAIR/TCR 配置；
+  - 异常向量表（VBAR_EL1）与同步异常 EC/ESR/FAR/ELR 解码；
+  - GICv3 分发器 + 本核 redistributor 初始化（按 MPIDR 定位 RD 帧，不触碰未实现的片）；
+  - ARM 通用定时器 CNTP（PPI30）100 Hz tick 与 `aarch64_uptime_ticks()`，串口可观测 tick 递增；
+  - 上下文切换 `aarch64_switch_context`（x19–x30 / d8–d15）；
+  - klib/CPU 骨架可移植性修复（features/el、regs/tcr/plvldescs 头、stallwatch、mem、
+    serial 的 aarch64 分支，x86 专有路径用 `#ifdef` 隔离）；
+  - PL011 UART 轮询驱动、framebuffer 最小探测（fw_cfg `etc/ramfb` + PCIe virtio-gpu）；
+  - SMP 与系统调用边界骨架：PSCI（hvc）调用、per-CPU 数据、spinlock、从核入口 `secondary.S`、
+    SVC 分派（x8=系统调用号，x0–x5 参数，x0 返回）、`aarch64_enter_el0`；
+  - 构建脚本 `res/scripts/build-aarch64.sh`、冒烟脚本 `res/scripts/qemu-aarch64-smoke.sh`、
+    GitHub Actions `aarch64` job。
+- 尚未接通/未验证：SMP 从核由 PSCI CPU_ON 拉起（代码已落盘，`-smp 2` 下未观测到从核上线）、
+  用户态 EL0 运行与完整系统调用表（当前默认返回 `-ENOSYS`）、PMM/VMM 完整初始化
+  （启动期打印 `PMM/VMM: bootinfo not ready, skipping early init`）、文件系统/网络/渲染后端、
+  framebuffer 成功探测路径、定时器作为调度器 tick 接入。
 
-## 2. 宿主依赖（WSL Ubuntu 24.04）
+## 2. 验证结果（终态实测）
+
+实测环境：WSL Ubuntu 24.04，`aarch64-linux-gnu-g++` 13.3.0，QEMU 8.2.2。
+
+**交叉编译（零错误）**
+
+```bash
+bash res/scripts/build-aarch64.sh
+# [47/47] LD kernel (aarch64)
+# [build-aarch64] ELF 头:   系统架构:                          AArch64
+# [build-aarch64] OK: kernel/bin-aarch64/kernel
+```
+
+- 仅剩一条链接告警 `LOAD segment with RWX permissions`；个别共享源文件有既有 -
+  `-Wunused-variable` / `-Wreturn-type` 警告，非本次新增、非错误。
+- `x86_64` 默认配置构建未回归（回归检查产出 `kernel/bin-x86_64/kernel`）。
+
+**QEMU 启动冒烟（PASS）**
+
+```bash
+bash res/scripts/qemu-aarch64-smoke.sh 12
+# 等价：timeout 12 qemu-system-aarch64 -M virt,gic-version=3 -smp 1 \
+#         -cpu cortex-a72 -m 256M -nographic -no-reboot -no-shutdown \
+#         -kernel kernel/bin-aarch64/kernel
+```
+
+串口实际输出：
+
+```text
+[boot] SkylineSystem aarch64 _start
+EL:1
+[INFO] Welcome to the SkylineSystem in aarch64 architecture!
+[ OK ] Collected CPU Features in aarch64 architecture.!
+[INFO] Current EL:1
+[WARN] PMM/VMM: bootinfo not ready, skipping early init
+[ OK ] KERNEL STARTED!
+[INFO] [irq] selftest: GICv3 + generic timer @100 Hz
+[INFO] [gicv3] distributor + local redistributor initialised
+[INFO] [timer] CNTFRQ=62500000 interval=625000 target=100 Hz
+[INFO] [timer] tick=100
+...（100 递增至 1100）
+```
+
+- 两条硬里程碑 `Welcome to the SkylineSystem in aarch64 architecture!` 与
+  `KERNEL STARTED!` 均已出现；此后 GICv3 初始化成功、CNTP 中断以 100 Hz 进入 C handler
+  并重装，tick 稳定递增，无同步异常 / panic。
+- `-smp 2` 复测串口输出与 `-smp 1` 一致，无挂死无 abort（从核未接入）。
+- ELF 布局（`readelf -l kernel/bin-aarch64/kernel` 摘要）：`.boot` VMA=LMA=`0x40100000`；
+  高半单 `PT_LOAD` VMA `0xffffffff80000000`、Paddr=`0x40200000`；`aarch64_high_entry`
+  VMA `0xffffffff80001050` 映射到 PA `0x40201050`，与 2 MiB 块映射一致。
+
+**尚未验证**
+
+- SMP 多核从核上线（`[smp] cpu N online`）、用户态 EL0 进入与系统调用分派实测、
+  PMM/VMM 完整初始化、文件系统/网络/渲染后端、framebuffer 成功探测路径。
+
+## 3. 宿主依赖（WSL Ubuntu 24.04）
 
 ```bash
 sudo apt-get update
@@ -32,7 +100,7 @@ sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
   OMRI 固件，`-kernel` 直启当前不需要它。
 - 宿主机不需要 aarch64 硬件；全部交叉编译与 QEMU 模拟都在 x86_64 WSL 内完成。
 
-## 3. 交叉编译
+## 4. 交叉编译
 
 在仓库根执行：
 
@@ -44,12 +112,12 @@ bash res/scripts/build-aarch64.sh
 
 1. 检查 `aarch64-linux-gnu-g++` / `gcc` / `cmake` / `ninja` 是否可用；
 2. 存在 `cmake/toolchain-aarch64.cmake` 时启用该工具链，存在
-   `config/aarch64.config` 时作为 menuconfig 配置文件传入；
+   `config/aarch64.config` 时作为配置文件传入；
 3. 调用 CMake 配置（等价于）：
 
    ```bash
    cmake -S . -B build-aarch64 -G Ninja \
-     -DSKY_ARCH=aarch64 -DCONFIG_ARCH_AARCH64=y \
+     -DSKY_ARCH=aarch64 \
      -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-aarch64.cmake \
      -DSKY_CONFIG_FILE=config/aarch64.config
    ```
@@ -71,7 +139,7 @@ aarch64-linux-gnu-g++ -std=gnu++17 -ffreestanding -nostdinc \
   -c <源码> -o /tmp/a64cfg/x.o
 ```
 
-## 4. QEMU 串口冒烟
+## 5. QEMU 串口冒烟
 
 在仓库根执行（可选超时秒数，默认 15）：
 
@@ -83,10 +151,13 @@ bash res/scripts/qemu-aarch64-smoke.sh 15
 
 ```bash
 timeout 15 qemu-system-aarch64 \
-  -M virt -cpu cortex-a72 -m 256M \
+  -M virt,gic-version=3 -smp 1 -cpu cortex-a72 -m 256M \
   -nographic -no-reboot -no-shutdown \
   -kernel kernel/bin-aarch64/kernel
 ```
+
+`virt` 板卡默认带 GICv2，本通道使用 GICv3，必须显式加 `gic-version=3`；`-smp 1`
+为单核冒烟，多核验证可手动改跑 `-smp 2`。
 
 脚本捕获完整串口日志到临时文件，断言两条启动里程碑同时出现：
 
@@ -95,36 +166,47 @@ timeout 15 qemu-system-aarch64 \
 
 任一条缺失即判定 FAIL，保留完整日志，不通过放宽断言来凑通过。
 
-## 5. 启动链与内存布局
+## 6. 启动链与内存布局
 
-### 5.1 启动链
+### 6.1 启动链
 
-ELF 直启（`-kernel`），入口 `_start`，进入时处于 EL1，`x0` 存放 DTB 物理地址：
+ELF 直启（`-kernel`），入口 `_start`（低恒等地址），进入时处于 EL1；
+QEMU 对 ELF 直启不一定在 `x0` 传入 DTB 地址（实测为 0），bootinfo 在 `dtb_pa == 0`
+时回退到 QEMU virt 固定内存布局（`0x40000000` 起 256 MiB）。
 
 ```text
 _start（低恒等映射，.text.boot）
   -> 清 .boot_data / .bss（物理别名）
   -> 早期 PL011 原始 MMIO 输出（不依赖驱动）
-  -> EL2 降 EL1（若由 EL2 进入）
-  -> aarch64_mmu_bootstrap(dtb_pa)
-  -> 跳转高半地址 aarch64_high_entry(dtb_pa)
+  -> EL2 降 EL1（若由 EL2 进入；HCR_EL2.RW=1、SPSR_EL2=0x3c5、ELR_EL2=el1_entry）
+  -> aarch64_mmu_bootstrap(dtb_pa)（.text.boot 段，构建静态页表池，开 MMU）
+  -> 绝对地址跳转高半 aarch64_high_entry(dtb_pa)
   -> aarch64_bootinfo_init(dtb_pa) -> aarch64_init()
+       WELCOME_AARCH64 / CollectCPUFeatures / PMM::Init / VMM::Init
+       -> aarch64_exception_init() -> "KERNEL STARTED!" -> 弱钩子 irq/smp/syscall 自测
 ```
 
-### 5.2 地址布局
+### 6.2 地址布局
 
 | 区域 | 地址 | 说明 |
 |---|---|---|
-| 低恒等映射 | VMA = LMA = `0x40100000` | MMU 开启前的物理别名区间 |
-| 高半内核 | `0xffffffff80000000` | 内核镜像高半 VMA |
-| HHDM | `0xffff000000000000` | 高半直接映射偏移 |
+| 低恒等引导区 `.boot` | VMA = LMA = `0x40100000` | `.text.boot` + `.boot_data`（页表池、引导栈、DTB 槽） |
+| 高半内核 | VMA `0xffffffff80000000` | 单一 `PT_LOAD`，LMA 2 MiB 对齐于 `0x40200000` |
+| 高半映射 | TTBR1 2 MiB 块 | `VA = 0xffffffff80000000 + i*2M → PA = 0x40200000 + i*2M` |
+| HHDM | `0xffff000000000000` | `HIGHER_HALF(p) = p + hhdm_offset` |
+| TTBR0 低恒等 | `0x40000000` 1 GiB 块（RAM） | `.boot` 与低地址运行代码所在 |
+| HHDM 设备窗口 | 2 MiB 块 | `0x08000000`（GICD+GICR）、`0x09000000`（PL011）Device nGnRnE |
 | RAM | `0x40000000 .. 0x50000000` | QEMU virt 默认 256 MiB |
 | GICD | `0x08000000` | GICv3 分发器 |
-| GICR | `0x080a0000` | GICv3 Redistributor |
+| GICR | `0x080a0000` | GICv3 Redistributor（每核 128 KiB，按 Aff0 定位） |
 | PCIe ECAM | `0x3f000000` | virtio-gpu-pci 扫描窗口 |
 | PL011 UART0 | `0x09000000` | 控制台串口 |
 
-### 5.3 PL011 寄存器映射
+页表属性：4 KiB granule、48-bit VA、4 级页表，T0SZ=T1SZ=16，TG0=4K、TG1=4K，
+SH=inner，ORGN/IRGN=Normal，IPS=40-bit；MAIR attr0=`0xFF`（Normal WB）、
+attr1=`0x00`（Device nGnRnE）。
+
+### 6.3 PL011 寄存器映射
 
 时钟 24 MHz，115200 8N1（IBRD=13，FBRD=1）。全部 32-bit MMIO 访问：
 
@@ -139,7 +221,20 @@ _start（低恒等映射，.text.boot）
 | `0x38` | IMSC | 中断屏蔽（轮询驱动，全屏蔽） |
 | `0x44` | ICR | 中断清零 |
 
-## 6. framebuffer 探测
+## 7. 中断与定时器
+
+- 向量表 2 KiB 对齐 16 项，每槽 128 B，跳入公共 `vec_common` 保存/恢复 `trap_frame_t`
+  （x0–x30、SP、ELR_EL1、SPSR_EL1、ESR_EL1、FAR_EL1）；`aarch64_exception_init()` 写
+  `VBAR_EL1`、`isb`、清 DAIF。
+- 同步异常按 `ESR_EL1.EC` 解码打印；SVC（EC=0x15/0x16）分派到 `aarch64_svc_dispatch`
+  （强符号，转 `aarch64_syscall_dispatch`，默认返回 `-ENOSYS`）。
+- GICv3：GICD 使能 ARE_NS|Grp1NS；`gicv3_init()` 初始化本核 redistributor
+  （`GICR_BASE + Aff0 * 0x20000`）后使能 CPU 接口；`gicv3_init_this_cpu()` 留给从核。
+  PPI/SGI 走本核 SGI 帧，SPI 走 GICD。
+- 定时器：CNTP_TVAL/CNTP_CTL/CNTFRQ_EL0，PPI 30；实测 `CNTFRQ=62500000`，
+  100 Hz 时 `interval=625000`，handler 重装并递增 tick，串口每 100 tick 打印一行。
+
+## 8. framebuffer 探测
 
 `aarch64_fb_probe()` 按顺序尝试两路，成功其一即返回 1，都失败则返回 0
 并打印 `[fb] no framebuffer on this board`：
@@ -153,23 +248,26 @@ _start（低恒等映射，.text.boot）
 默认 virt 板卡无显示设备，ramfb 成功路径尚未在本地实测；需加
 `-device ramfb` 或 `-device virtio-gpu-pci` 才可能命中。
 
-## 7. 与 x86_64 的差异
+## 9. 与 x86_64 的差异
 
 | 维度 | x86_64 | aarch64 |
 |---|---|---|
 | 串口 | x86 I/O 端口 in/out（16550） | PL011 MMIO 32-bit 直读直写 |
 | 中断 | APIC/IOAPIC | GICv3（GICD + GICR） |
-| 定时 | PIT/HPET/TSC | ARM 通用定时器 |
-| 内存 | 4 级页表、x86 TLB Flush | 48-bit VA、4 级、TLBI VAAE1IS |
-| 引导 | SkylineBoot BIOS/UEFI/Multiboot | ELF 直启，`_start` 入口，x0=DTB |
-| 编译 | nasm + GCC/ld，x86_64-32 多abi | aarch64-linux-gnu 工具链，freestanding |
+| 定时 | PIT/HPET/TSC | ARM 通用定时器 CNTP（PPI30） |
+| 内存 | 4 级页表、x86 TLB Flush | 48-bit VA、4 级、TLBI |
+| 引导 | SkylineBoot BIOS/UEFI/Multiboot | ELF 直启，`_start` 入口，低恒等 + 高半跳转 |
+| 编译 | nasm + GCC/ld | aarch64-linux-gnu 工具链，freestanding |
 
-## 8. 未完成项清单
+## 10. 未完成项清单
 
-- 完整内核链接与 QEMU 串口双里程碑（welcome / KERNEL STARTED）本地验证；
-- SMP 多核启动（PSCI、secondary CPU、调度器多核路径）；
-- 用户态进入、EL0 上下文与系统调用完整实现；
-- 文件系统、lwIP 网络栈在 aarch64 的接入；
-- framebuffer 渲染后端接入与显示模式协商；
-- GICv3 中断分发、定时器中断、上下文切换的实机/模拟验证；
-- ramfb / virtio-gpu 成功探测路径在带显示设备的 QEMU 上实测。
+- SMP 多核：PSCI CPU_ON、per-CPU、从核入口与从核 GIC 初始化已落盘，但未在 `-smp 2` 实测到
+  从核上线，调度器多核路径未接；
+- 用户态：`aarch64_enter_el0` 与 SVC 分派已落盘，尚未实际进入 EL0 运行用户程序，
+  系统调用表为空（默认 `-ENOSYS`）；
+- PMM/VMM 完整初始化：DTB 解析在 `dtb_pa=0` 时走固定布局回退，当前启动期跳过早期 PMM/VMM，
+  后续需对接真实内存发现与映射扩展；
+- 文件系统、lwIP 网络栈、渲染后端（flanterm/合成器）在 aarch64 的接入；
+- framebuffer 成功探测路径与显示模式协商；
+- UEFI（AAVMF `BOOTAA64.EFI`）引导路径；
+- 定时器中断接入调度器 tick 与上下文切换实跑。
