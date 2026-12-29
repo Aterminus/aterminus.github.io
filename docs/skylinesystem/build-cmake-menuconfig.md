@@ -55,6 +55,29 @@ ctest --test-dir build
 构建类型未显式指定时默认为 `Release`。架构由 menuconfig 选中的架构项解析，
 见 `cmake/SkyConfig.cmake` 里的 `SKY_ARCH_CONFIG`。
 
+### 磁盘镜像 staging 与 QEMU 冒烟
+
+内核从 ext4 磁盘镜像挂载的 `/mp/desktop.elf`、`/mp/hw.elf` 启动用户态程序，
+所以只打 ISO 不够。`programs` 目标在全部 ELF、`programs.saf`、`libsky.so`、
+`luajit.so` 就绪后会调用 `cmake/StageProgramsImage.cmake`，把 9 个用户态 ELF、
+`desktop.lua`、`libsky.so`、`luajit.so`、`README.md` 用 `e2rm` + `e2cp` 写入仓库
+根的 `disk.img`；`doom.wad` / 字体存在时才写入，linuxgui 与协议栈 ELF 通过原有
+打包脚本增量入盘。镜像或 e2tools 缺失时跳过写盘，不影响纯宿主构建。
+
+CI 的 `kernel-build` 会在构建 `programs` 前新建 256M `disk.img`：
+
+```sh
+truncate -s 256M disk.img
+mkfs.ext4 -q -F -O metadata_csum disk.img
+cmake --build build --target programs -j2
+sh res/scripts/test/qemu_smoke.sh --wait 420 --disk disk.img
+```
+
+冒烟等待串口出现 `desktop ready`，失败时打印 `STALL WATCHDOG` / panic 检查结果
+以及串口日志最后 80 行。`cmake -P` 调用的 `-D` 参数必须整体加引号，例如
+`"-DSKY_STAGE_IMG=${SKY_ROOT_DIR}/disk.img"`；写成 `-DKEY="value"` 会把双引号
+保留进变量值，导致 `EXISTS` 判断失败、staging 被静默跳过。
+
 ## 3. menuconfig 配置链路
 
 配置分三层，权威定义在 `config/schema.txt`，源码兜底在 `menuconfig.cpp` 内建
