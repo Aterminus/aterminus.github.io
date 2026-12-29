@@ -41,29 +41,19 @@ desktop 开机在既有 `linuxgui_start_demo()` 之后自动拉起两套栈（2�
 
 ## X11 协议子集（Core 协议，小端）
 
-连接与握手：客户端发 12 字节 Setup 请求（首字节 `0x6C('l')`，主版本 11、次版本 0，认证协议名与数据长度均为 0）；服务端回 8 字节前缀（状态 1、主版本 11、次版本 0、附加长度按字计）加附加数据。固定字段按 X11 规范：发布号 1、资源 ID 基址 `0x02000000`、掩码 `0x001FFFFF`、vendor 字符串 `"Skyline"`、最大请求长度 65535 字、单屏、单格式；像素格式 depth 24、bpp 32、扫描行对齐 32 位；屏幕 560×360、root `0x00000020`、默认 colormap `0x00000021`、白底 `0xFFFFFF`、黑底 `0`、root 视觉 `0x00000022`（TrueColor，RGB 掩码 `0xFF0000`/`0xFF00`/`0xFF`，每通道 8 位，colormap 256 项）。客户端用 `0x02000000 | 序号` 分配窗口与 GC 资源 id。
+连接与握手：客户端发 12 字节 Setup 请求（首字节 `0x6C('l')`，主版本 11、次版本 0，认证协议名与数据长度均为 0）；服务端回 8 字节前缀（状态 1、主版本 11、次版本 0、附加长度按字计）加附加数据。固定字段按 X11 规范：发布号 1、资源 ID 基址 `0x02000000`、掩码 `0x001FFFFF`、vendor 字符串 `"Skyline"`、最大请求长度 65535 字、单格式；像素格式 depth 24、bpp 32、扫描行对齐 32 位；屏幕 560×360、root `0x00000020`、默认 colormap `0x00000021`、白底 `0xFFFFFF`、黑底 `0`、root 视觉 `0x00000022`（TrueColor，RGB 掩码 `0xFF0000`/`0xFF00`/`0xFF`，每通道 8 位，colormap 256 项）。客户端用 `0x02000000 | 序号` 分配窗口与 GC 资源 id。服务端预留 **4 个并发客户端槽位**（`MAX_X11_CLIENTS=4`）。
 
-已实现的客户端请求（标准 opcode 布局）：
+已实现 **35 个 Core 请求**（`handle_request()` 按 opcode 分发），覆盖窗口树、GC、绘制与查询族：`CreateWindow`、`ChangeWindowAttributes`、`GetWindowAttributes`、`DestroyWindow`、`DestroySubwindows`、`MapWindow`、`MapSubwindows`、`UnmapWindow`、`UnmapSubwindows`、`ConfigureWindow`、`GetGeometry`、`QueryTree`、`InternAtom`、`GetAtomName`、`ChangeProperty`、`QueryPointer`、`SetInputFocus`、`GetInputFocus`、`QueryKeymap`、`CreateGC`、`ChangeGC`、`CopyGC`、`FreeGC`、`ClearArea`、`CopyArea`、`PolyRectangle`、`PolyFillRectangle`、`PutImage`、`GetImage`、`QueryExtension`、`ListExtensions`、`ChangeKeyboardMapping`、`GetKeyboardMapping`、`ChangeKeyboardControl`、`GetKeyboardControl`。其中 `PutImage` 为 ZPixmap、depth 24、BGRX 小端、stride = 宽×4，按行裁剪复制并提交，支持分条多次提交；`PolyRectangle` 与 `PolyFillRectangle` 共用同一绘制处理器。未知 opcode 按请求长度跳过，不断连；长度小于 1 则断开连接。
 
-| 操作 | opcode | 说明 |
-|---|---|---|
-| `CreateWindow` | 1 | depth 0、InputOutput 类、指定宽高与值掩码；未知值位跳过不报错 |
-| `MapWindow` | 8 | 标记映射，向客户端发一次全窗 `Expose` |
-| `DestroyWindow` | 4 | 回 `DestroyNotify` 后清理 |
-| `CreateGC` | 55 | 识别前景色（0x4）与背景色（0x8），存下 GC 前景色 `0x00RRGGBB` |
-| `FreeGC` | 60 | 忽略 |
-| `PolyFillRectangle` | 70 | 用 GC 前景色填充 skygui 窗口并提交 |
-| `PutImage` | 72 | ZPixmap 格式、depth 24、BGRX 小端、stride = 宽×4，按行裁剪复制并提交；支持分条多次提交 |
+服务端到客户端共 **12 类事件**（每个 32 字节，type 在首字节，序号小端在第 2、3 字节）：`KeyPress`(2)、`KeyRelease`(3)、`ButtonPress`(4)、`ButtonRelease`(5)、`MotionNotify`(6)、`FocusIn`(9)、`FocusOut`(10)、`Expose`(12)、`DestroyNotify`(17)、`UnmapNotify`(18)、`MapNotify`(19)、`PropertyNotify`(28)。鼠标按键映射左键 1、中键 2、右键 3，滚轮上 4、下 5；坐标为内容区局部像素。事件来源是服务端轮询 `skygui_poll()` 的 `SKYGUI_EV_*`。错误通道实现 **14 个错误码**（`Request`/`Value`/`Window`/`Pixmap`/`Atom`/`Cursor`/`Match`/`Drawable`/`Access`/`Alloc`/`GContext`/`IDChoice`/`Length`/`Implementation`）。
 
-未知 opcode 按请求长度跳过，不断连；长度小于 1 则断开连接。
-
-服务端到客户端事件（每个 32 字节，type 在首字节，序号小端在第 2、3 字节）：`Expose`（12）、`MotionNotify`（6）、`ButtonPress`（4）/`ButtonRelease`（5）、`KeyPress`（2）/`KeyRelease`（3）、`DestroyNotify`（17）。鼠标按键映射左键 1、中键 2、右键 3，滚轮上 4、下 5；坐标为内容区局部像素。事件来源是服务端轮询 `skygui_poll()` 的 `SKYGUI_EV_*`。
+**MIT-SHM 扩展**：major opcode 经 `QueryExtension` 协商分配（128），minor 请求含 `Attach`、`Detach`、`PutImage`、`GetImage`、`QueryVersion`、`QueryImageFormat`；共享段经 SysV `shmget`/`shmat` 挂接，`SHM_RDONLY` 只读位支持。
 
 ## Wayland 协议子集（wire 协议，小端）
 
 消息格式：`uint32 object_id` + `uint32 size_opcode`（`size` 含 8 字节头、4 字节对齐）；字符串为 `u32` 长度（含 NUL）加字节再补齐；数组同构；`new_id` 作为 `u32` 出现在参数中。
 
-客户端连接后先 `wl_display.get_registry(new_id)` 加 `wl_display.sync(new_id)`。服务端在 registry 上公告 4 个全局（版本全部 1）：`wl_compositor`（1）、`wl_shm`（2）、`wl_seat`（3）、`xdg_wm_base`（4）；`sync` 回调对象上回 `wl_callback.done(serial)`。客户端经 `wl_registry.bind(name, 接口名, 版本, new_id)` 绑定全部全局。
+客户端连接后先 `wl_display.get_registry(new_id)` 加 `wl_display.sync(new_id)`。服务端预留 **4 个并发客户端槽位**（`WL_MAX_CLIENTS=4`），在 registry 上公告 7 个全局：`wl_compositor`（1）、`wl_shm`（2）、`wl_seat`（3，v7）、`wl_output`（4）、`wl_output`（5，双 output）、`xdg_wm_base`（6）、`zxdg_decoration_manager_v1`（7）；`sync` 回调对象上回 `wl_callback.done(serial)`。客户端经 `wl_registry.bind(name, 接口名, 版本, new_id)` 绑定全部全局。
 
 已实现的接口与 opcode：
 
@@ -73,9 +63,11 @@ desktop 开机在既有 `linuxgui_start_demo()` 之后自动拉起两套栈（2�
 - `xdg_wm_base`：`destroy`（0）、`create_positioner`（1）、`get_xdg_surface`（2）、`pong`（3）；可定时发 `ping(serial)`。
 - `xdg_surface`：`destroy`（0）、`get_toplevel`（1）、`get_popup`（2）、`set_window_geometry`（3）、`ack_configure`（4）；事件 `configure(serial)`（0）。
 - `xdg_toplevel`：`destroy`（0）、`set_parent`（1）、`set_title`（2）、`set_app_id`（3）、`show_window_menu`（4）、`move`（5）、`resize`（6）、`set_max_size`（7）、`set_min_size`（8）、`set_maximized`（9）、`unset_maximized`（10）、`set_fullscreen`（11）、`unset_fullscreen`（12）、`set_minimized`（13）；事件 `configure(width, height, states)`（0）、`close`（1）。标题在首次 commit 前记录（≤47 字节）。
-- `wl_seat`（v1）：`get_pointer`（0）、`get_keyboard`（1）、`get_touch`（2）；绑定后发 `capabilities(caps)`（pointer=1、keyboard=2、touch=4）。
-- `wl_pointer`（v1）：`set_cursor`（0，忽略）；事件 `enter`（0）、`leave`（1）、`motion`（2）、`button`（3）、`axis`（4）。定点坐标为 `int32 × 65536`；按钮码 `BTN_LEFT=0x110`、`BTN_RIGHT=0x111`、`BTN_MIDDLE=0x112`，状态 1/0。
-- `wl_keyboard`（v1）：事件 `key`（3）、`enter`（1）、`leave`（2）、`modifiers`（4，可选）；键码直接用 skygui 键码，客户端与文档按同一约定解释。
+- `wl_seat`（v7）：`get_pointer`（0）、`get_keyboard`（1）、`get_touch`（2）；绑定后发 `capabilities(caps)`（pointer=1、keyboard=2、touch=4）。
+- `wl_pointer`（v1）：`set_cursor`（0，忽略）；事件 `enter`（0）、`leave`（1）、`motion`（2）、`button`（3）、`axis`（4）、`axis_source`（5）、`axis_discrete`（6）、`frame`（7）；垂直与水平两通道，含滚轮离散步长与事件源。定点坐标为 `int32 × 65536`；按钮码 `BTN_LEFT=0x110`、`BTN_RIGHT=0x111`、`BTN_MIDDLE=0x112`，状态 1/0。
+- `wl_keyboard`（v1）：绑定后经 `SCM_RIGHTS` 下发一个 XKB 风格文本 memfd 作为 `keymap`（format=1）；事件 `key`（3）、`enter`（1）、`leave`（2）、`modifiers`（4，可选）；键码直接用 skygui 键码，客户端与文档按同一约定解释。
+- `wl_touch`：事件 `down`、`up`、`motion`、`frame`、`cancel`，按触点 ID 跟踪多点触摸。
+- `zxdg_decoration_manager_v1` / `zxdg_toplevel_decoration_v1`：`get_toplevel_decoration` 绑定后协商客户端侧/服务侧装饰，默认走服务端装饰。
 
 ### SCM_RIGHTS 与共享内存
 
@@ -86,15 +78,15 @@ Wayland 客户端 `wl_shm.create_pool` 用 `sendmsg` 携带 `cmsg_level=SOL_SOCK
 - 构建：WSL 下 `sh SSFL/gui/build.sh protocols`（或 `make -C SSFL/gui`）。四个协议 ELF 与既有 `linux_gui_demo` 同口径：`-nostdlib -static -no-pie -ffreestanding`，入口 `_start`，raw syscall 直调，无动态依赖；头文件路径 `-I SSFL/gui -I lib/include`。
 - 打包：`res/scripts/pack_linux_protocols.sh` 用 e2tools 增量把四个 ELF 写入 `disk.img` 根目录；源 ELF 缺失跳过，目标已存在先 `e2rm` 再 `e2cp`，拷贝后回读校验大小一致，重复运行幂等；支持 `--dry-run`、`--list`、`--img`。`make linux-protocols` 先构建 `SSFL/gui` 再打包；`programs/Makefile` 打包阶段同样调用该脚本，缺源时告警跳过。
 - 冒烟：`res/scripts/test/linux_gui_protocol_smoke.ps1` 无头启动 ISO + 镜像，断言原 skygui 通道不回归、X11 与 Wayland 两套栈的服务端/客户端打点与首帧齐全，且无崩溃或 panic 关键字；`-HostOnly` 只跑宿主侧镜像条目、ABI 布局与打包 dry-run 检查，`-AllowPending` 把缺失打点按告警处理。
-- 字节级协议测试在 `tests/x11_wayland/`（并行线交付），校验 X11 setup/`CreateWindow`/`PutImage`/`Expose`/`ButtonPress` 与 Wayland `get_registry`/`bind`/`create_pool` 含 `SCM_RIGHTS` 的消息布局及固定字段字节常量。
-- 当前验证状态：宿主侧四个协议 ELF 已在 WSL GCC 下静态编译通过（`ET_EXEC`、无动态段、无 `PT_INTERP`、未定义符号仅为空）；`make check` 通过（SSFL reloc 审计 374 入口）；`tests/x11_wayland` 字节级协议测试 PASS（82 项）；宿主 `kmod_test` 8/8、`skygui_abi_check` PASS。QEMU 真机冒烟 `linux_gui_protocol_smoke.ps1 -Root C:\ZSY\SkylineSystem -WaitSeconds 75` 通过（0 warning）：串口确认 `bridge ready`、三个桌面窗口（既有 `Skyline Linux GUI Demo`、`X11 - x11_demo`、`Wayland - wayland_demo`）及各自首帧、X11 与 Wayland 服务端/客户端全链路打点、`SCM_RIGHTS` fd 交付与共享 shm 首帧、无 panic/fault/看门狗关键字；既有 `linux_gui_smoke.ps1` 与 `kmod_smoke.ps1` 回归均 PASS。尝试记录基于 `res/scripts/test/linux_gui_protocol_smoke.ps1` 的实际输出，不预先声称未跑过的结论。
+- 字节级协议测试在 `tests/x11_wayland/`，注册为 CTest 目标 `proto_golden`（纯 C 宿主可执行文件，include `tests/x11_wayland`），校验 X11 setup/`CreateWindow`/`PutImage`/`Expose`/`ButtonPress` 与 Wayland `get_registry`/`bind`/`create_pool` 含 `SCM_RIGHTS` 的消息布局及固定字段字节常量。WSL 下 `ctest -R proto_golden` 通过，输出 `proto golden: PASS (82 checks)`。
+- **当前验证状态（2026-12-29）**：已测为宿主侧——四个协议 ELF 在 WSL GCC 下静态编译通过（`ET_EXEC`、无 `PT_INTERP`、无 `NEEDED`、UND 仅空），SSFL `make check`  reloc + 清单审计通过（374 入口），`proto_golden` 宿主字节级测试 82 项 PASS；默认构建链已把 `ssfl_gui` 挂到 `programs`/`iso` 依赖上，暂存阶段会先构建四协议 ELF 再打包。**访客内核内的 QEMU 实机回归尚未跑**：服务端/客户端在访客内核的建窗、首帧合成、事件回送与 SCM_RIGHTS fd 交付，以及 `linux_gui_protocol_smoke.ps1` 真机冒烟，需待主仓库 QEMU 镜像流程跑完后回填，本文不预先声称 QEMU PASS。
 
 ## 已知边界
 
 - 这是协议子集兼容层，不是完整桌面环境：没有独立窗口管理器、合成器装饰或会话管理；窗口装饰、合成与关闭由 Skyline 原生 desktop WM 负责。
-- X11 侧仅 Core 协议子集：无扩展协商、无 SHM 扩展、单客户端、无 XKB 键盘映射完整支持；键盘键码按两侧约定直传，不做完整键位翻译。
-- Wayland 侧无 xkb keymap fd 传递、无多客户端、多输出、输入法、触摸协议、dmabuf 缓冲、EGL/OpenGL/Vulkan 硬件加速；`wl_touch` 只登记接口，事件未实现。
-- 两服务端均经调用号 335 创建 skygui 窗口并合成/镜像内容，不跨进程共享纹理；shm 缓冲只在 Wayland 客户端与服务端之间经 `SCM_RIGHTS` 共享。
+- X11 侧是 Core 协议子集 + MIT-SHM：预留 4 个并发客户端；除 MIT-SHM 外未实现其它 X 扩展；键盘不做完整 XKB 键位翻译，键码按两侧约定直传；无剪贴板/选择板完整协商、无光栅字体/多屏幕管线。
+- Wayland 侧已支持多客户端、双 output、单 seat、触摸事件与 keymap memfd；未覆盖输入法协议、dmabuf 缓冲、EGL/OpenGL/Vulkan 硬件加速、多 seat 与配置持久化。
+- 两服务端均经调用号 335 创建 skygui 窗口并合成/镜像内容，不跨进程共享纹理；shm 缓冲只在 Wayland 客户端与服务端之间经 `SCM_RIGHTS` 共享，X11 共享段走 SysV 共享内存。
 - 客户端连接与 wire 消息均遵循真实 X11 / Wayland 规范；本层没有、也不提供私有协议伪装成标准协议的路径。
-- SCM_RIGHTS 当前仅建模单 fd、单页队列（单次 `wl_shm.create_pool`），多 fd 传递、数据报辅助数据与多客户端并发未覆盖；memfd 收缩不回收已分配物理帧，OOM 回滚路径未压测。
-- 早期 X11 客户端按 24 条半宽细粒度 `PutImage` 上传整窗时，三窗口并行合成的 >100 秒长驻冒烟曾出现一次瞬态 `STALL WATCHDOG`（CPU 0 约 3 秒未调度，系统随后继续输出桌面日志）；改为整宽 560×96 四条上传后，连续两次 75 秒协议冒烟、`linux_gui_smoke.ps1` 与 `kmod_smoke.ps1` 均 PASS，长期满载压测仍列为待跟踪边界。
+- SCM_RIGHTS 当前按单缓冲池建模，多 fd 批次、数据报辅助数据与多客户端并发竞争路径未在访客内核压测；memfd 收缩不回收已分配物理帧，OOM 回滚路径未压测。
+- 历史观察：早期 X11 客户端按 24 条半宽细粒度 `PutImage` 上传整窗时，长驻冒烟曾出现一次瞬态 `STALL WATCHDOG`（CPU 0 约 3 秒未调度，系统随后继续输出桌面日志）；改为整宽四条上传后未再复现。该观察来自此前一轮 QEMU 冒烟，本轮访客内核实机回归尚未重跑，长期满载压测仍列为待跟踪边界。

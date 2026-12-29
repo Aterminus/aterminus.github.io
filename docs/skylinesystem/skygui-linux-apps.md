@@ -53,7 +53,7 @@ skygui 是 v1 自研的 Linux 图形协议，不是 X11 或 Wayland 的移植。
 
 客户端 SDK 与演示程序在 `SSFL/gui/`：`skygui_client.c`/`skygui_client.h` 是纯 C、无 libc 依赖的 SDK（raw `syscall` 直调，绘制原语含填色、矩形、渐变、圆角填充、连线和 8×8 点阵文本，绘制自动并入脏带）；`linux_gui_demo.c` 是 560×360 演示窗口：渐变背景、标题栏、鼠标/滚轮/键盘状态面板、可点击按钮和随帧位移动画方块，收到关闭事件或 Esc 后销毁并退出。
 
-编译口径与 SSFL 现有探针一致：`-nostdlib -static -no-pie -ffreestanding`，入口 `_start`，无动态依赖。产物 `linux_gui_demo` 由打包脚本增量写入 `disk.img` 根目录（客体内视图 `/mp/linuxgui_demo`），与 `/mp/linux_ld.so` 同盘可用；桌面经槽 402 `tool_id=1` 以 `/mp/linux_ld.so /mp/linuxgui_demo`、环境 `LD_LIBRARY_PATH=/mp HOME=/mp PATH=/mp TMPDIR=/mp` 拉起。
+编译口径与 SSFL 现有探针一致：`-nostdlib -static -no-pie -ffreestanding`，入口 `_start`，无动态依赖。产物 `linux_gui_demo` 由打包脚本增量写入 `disk.img` 根目录（客体内视图 `/mp/linuxgui_demo`），桌面经槽 402 `tool_id=1` 直接 `sys_load` 拉起（静态 ET_EXEC，不套 `linux_ld.so`），环境 `LD_LIBRARY_PATH=/mp HOME=/mp PATH=/mp TMPDIR=/mp`。在这套自研通道之上，X11 / Wayland 标准线协议子集另见 [x11-wayland.md](x11-wayland.md)。
 
 打包与门禁：
 

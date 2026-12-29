@@ -32,7 +32,7 @@ SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-1
 |---|---|---|
 | 33 | `SYSCALL_ECO` | `(op, arg)`：op 0 = 查询当前进程 `eco`；op 1 = 设置 `eco=arg`，目标行未注册返回 `-ENOSYS`；op 2 = 查询目标行是否已注册并就绪，返回 0 或 1；其余 op 或越界参数返回 `-EINVAL`。 |
 
-`eco` 是进程描述符里的行号，默认 0。`syscall_handler` 完成用户 RIP 检查后统一执行 `frame->rax = KmodEcoDispatch(current->eco, frame)`：第 0 行的固定槽和动态槽装治理哨兵，遇哨兵进 `KmodSyscallEntry(frame)`；第 1 行由 SSFL 通过 `KmodEcoRegisterTable` 注册 373 个 Linux 调用入口。`fork` 和 `sys_load` 创建的新进程继承父进程的 `eco`。切到非 0 行后 33 号按该行的语义解释（Linux 行是 `dup2`），没有切回 0 的入口。
+`eco` 是进程描述符里的行号，默认 0。`syscall_handler` 完成用户 RIP 检查后统一执行 `frame->rax = KmodEcoDispatch(current->eco, frame)`：第 0 行的固定槽和动态槽装治理哨兵，遇哨兵进 `KmodSyscallEntry(frame)`；第 1 行由 SSFL 通过 `KmodEcoRegisterTable` 注册 374 个 Linux 调用入口（完整 277/受限 61/简化 17，废弃 19 只返回 `-ENOSYS`）。`fork` 和 `sys_load` 创建的新进程继承父进程的 `eco`。切到非 0 行后 33 号按该行的语义解释（Linux 行是 `dup2`），没有切回 0 的入口。
 
 ### 调试：虚拟权限管理（34）
 
