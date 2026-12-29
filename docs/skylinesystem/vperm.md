@@ -60,8 +60,8 @@ vperm 是挂在二维全局系统调用表上的每进程位掩码权限系统�
 | 域 | 说明 |
 |---|---|
 | `ROOT` | 内核线程与系统管理上下文，持全部有效位。 |
-| `NATIVE_TRUSTED` | 受信原生进程，在用户域之上追加他进程信号、设备 IOCTL、eco 切换、调度控制和监听。 |
-| `NATIVE_USER` | 非信任原生应用：文件、内存、自省派生、IPC、基础网络、输入输出、时钟随机与自省。 |
+| `NATIVE_TRUSTED` | 受信原生进程，在用户域之上追加凭据变更（`PROC_SET_CRED`）、他进程信号、设备 IOCTL、eco 切换、调度控制和监听。 |
+| `NATIVE_USER` | 非信任原生应用：文件、内存、自省派生、IPC、基础网络、输入输出、时钟随机与自省；**不含**凭据变更（`PROC_SET_CRED` 已从本域剥离）。 |
 | `LINUX_COMPAT` | Linux 兼容行默认域：工具链/编译器/shell 所需位集。 |
 | `SANDBOX` | 最小隔离：只读、元数据、内存分配映射、自省自退出、管道共享内存、时钟随机。 |
 | `MINIMAL` | 极简：自省、自退出、时钟、随机。 |
@@ -72,9 +72,12 @@ vperm 是挂在二维全局系统调用表上的每进程位掩码权限系统�
 
 拒绝事件（未收录号、位不足）写入容量 16 的环形审计记录，每条记录含 eco、pid、调用号、需求位和单调序号；环满后覆盖最旧条目并计入审计溢出计数。计数包括拒绝总数、分 eco 拒绝数、管理操作数、审计溢出数和无上下文次数。`AUDIT` 快照按序号升序返回，覆盖后槽位序不等于序号序，读出前先排序。
 
+分派拒绝同时写入统一安全审计环（`kernel/src/arch/x86_64/security/sec_audit.cpp`，64 条、事件类别 `VPERM_DENY`，含 seq/kind/pid/uid/nr/result），供凭据、文件权限、能力拒绝共用；能力模型 `SkyCapCheck(cred, vperm, cap)` 把 vperm 位投影为 Linux 风格能力位（root 且未设 `SECBIT_NOROOT` 时全能力），详见 [multiuser-security.md](multiuser-security.md)。
+
 ## 已知限制
 
-- 没有 uid/gid、文件权限位和自主访问控制：vperm 是每进程位掩码，单用户场景下的敏感操作靠可信位和行封顶拦截，不替代多用户权限模型。
+- vperm 本身不存 uid/gid 与文件权限位：多用户归属由凭据（uid/gid）与文件权限位判定（见 [uid-gid-vperm.md](uid-gid-vperm.md)、[multiuser-security.md](multiuser-security.md)），vperm 只作为能力投影的输入。
+- `NATIVE_USER` 仍保留 `MEM_DEVMAP`（桌面帧映射依赖），`LINUX_COMPAT` 行未收紧（保护 GCC 工具链与 SSFL）。
 - 需求表按调用号收录；未收录号段一律 `-ENOSYS`，不在表内的新调用号要先补需求位才能放行。
 - 审计环容量固定 16 条，长跑下早期记录会被覆盖；计数只累计次数，不保留历史明细。
 - 管理槽 `SET`/`AUDIT`/`AUDIT_COUNTERS` 仅受信进程可用；普通用户进程只能读自身、单向降权。

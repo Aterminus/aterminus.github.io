@@ -13,7 +13,8 @@
 > 宿主策略测试：`tests/uidgid/cred_test.cpp`。
 >
 > 相关文档：[vperm.md](vperm.md)（ECO 调用门禁）、[ssfl-linux.md](ssfl-linux.md)
-> （SSFL 整行注册）、[syscall.md](syscall.md)（二维全局表）。
+> （SSFL 整行注册）、[syscall.md](syscall.md)（二维全局表）、
+> [multiuser-security.md](multiuser-security.md)（内核凭据核心、能力与审计、桌面登录）。
 
 ## 1. 两套权限，正交分工
 
@@ -120,7 +121,7 @@ getter 先同步再返回，读到的是内核当前身份。
 | `mkdir` | 父目录需 W\|X；新建模式过 umask；属主/属组置 `fsuid/fsgid` |
 | `access`/`faccessat2`/`accessat` | 按传入 mode 走 `ssfl_perm_check` |
 | `chmod`/`fchmodat` | 允许条件：`euid==0` 或 `fsuid==文件属主` |
-| `chown`/`fchownat` | 仅 `euid==0` 允许 |
+| `chown`/`fchownat` | 仅 `euid==0` 允许；`-1(0xFFFFFFFF)` 表示该项不变；属主或属组实际变化后清 suid/sgid |
 | `unlink`/`rmdir` | 父目录需 W\|X |
 | `rename` | 源父目录与目标父目录均需 W\|X |
 | `stat`/`fstat`/`statx` | 输出真实 `st_uid`/`st_gid`/`st_mode`（ext4 取 inode 元数据） |
@@ -140,10 +141,13 @@ getter 先同步再返回，读到的是内核当前身份。
 
 ## 6. 宿主测试
 
-`tests/uidgid/` 是纯 C++17 策略测试，不依赖第三方库，覆盖：凭据镜像布局、
-setuid/setgid/setresuid/setresgid 的 root 与非 root 分支、setfsuid/setfsgid
-返回旧值、附加组判定、umask、属主/属组/其他位权限矩阵、root 绕过 R/W 与 X 仍
-需 x 位、chmod/chown 属主与 euid0 策略、`getgroups(0,NULL)` 返回数量。
+`tests/uidgid/` 是纯 C++17 宿主测试，不依赖第三方库，直接编译真实内核源码
+`cred.cpp`、`perm.cpp`、`userdb.cpp`、`login.cpp`（`-D__KERNEL_TEST_HOST__`），
+覆盖：凭据 ABI 布局、setuid/setgid/setresuid/setresgid 的 root 与非 root 分支、
+setfsuid/setfsgid 返回旧值、附加组判定、umask、属主/属组/其他位权限矩阵、
+chmod/chown 属主与 euid0 策略、securebits（NOROOT / 锁定 / fixup）、
+`SkyCredApplyExec`（nosuid、无 x 位、非 root、双位）、口令加盐 SHA-256 散列、
+登录失败锁定与会话建立/复用/越权/注销。
 
 编译与运行（WSL Ubuntu 24.04）：
 
@@ -163,9 +167,9 @@ cmake --build /tmp/uidgid-build
 实测结果：
 
 ```text
-[uidgid] g++ -std=c++17 cred_test.cpp -o ../../tests/bin/uidgid_cred_test
+[uidgid] g++ -std=gnu++17 -D__KERNEL_TEST_HOST__ cred_test.cpp ... cred/perm/userdb/login.cpp ...
 [uidgid] run ../../tests/bin/uidgid_cred_test
-[uidgid] pass=56 fail=0
+[uidgid] pass=96 fail=0
 ```
 
 ## 7. 已知边界
@@ -179,8 +183,9 @@ cmake --build /tmp/uidgid-build
 - **chmod/chown 在建对象后施加**：新建文件的属主/属组由 open/mkdir 落上，
   后续 ext4 chmod/chown 直接改 inode；元数据写失败按底层返回码上报。
 - **会话与登录语义依赖内核**：`session_id` 只做镜像与透传，登录会话表、userdb
-  查询、setuid 后的 capability 裁剪在内核侧；当前模块没有独立 capability 模型，
-  setuid 类规则按 `euid==0` 判定。
+  查询、口令散列与锁定在内核侧；内核 `sky_cap` 能力模型与 `sec_audit` 审计环
+  见 [multiuser-security.md](multiuser-security.md)。SSFL 的 `capget/capset` 是
+  模块本地能力位，不与内核能力联动；setuid 类规则按 `euid==0` 判定。
 - **内核契约未就绪时回退 root 桩**：`KmodCredGetCurrent`/`KmodCredSetCurrent`
   槽位为空时，模块以本地 root 身份跑，权限门禁按 root 口径放行 R/W；待内核侧
   `"kernel.cred.v1"` 导出落地后，两侧身份才双向对齐。
