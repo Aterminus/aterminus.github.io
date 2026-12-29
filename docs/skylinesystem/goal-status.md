@@ -51,7 +51,7 @@
 | SMP 并发正确性 | 已有（SLUB/FC/调度多线程套件）+ 网络多核压力 + **110 项 P0/P2 并发修复全部清零** | tests/ + 浸泡 |
 | 长期稳定性 | （证据）收尾浸泡链：10/15/30 分钟 + 40 分钟多段全部 0 断言 0 异常 0 停滞；最后 30 分钟：tx=1.29M 帧（82.7MB）持续 2429 帧/秒，ping=185 连发，丢包=0；**每个里程碑之后都重测** | serial.log |
 | 故障注入 | OOM/页分配/磁盘错误（新测）/RX OOM 注入全部闭环 | fc_reg + net 注入 |
-| 安全审计 | 部分：syscall 入口审计通过、SECURITY.md 就绪、信任位模型有文档；模糊测试/纵深防御没有 | SECURITY.md |
+| 安全审计 | 部分：syscall 入口审计通过、SECURITY.md 已按多用户与安全模型重写、信任位模型有文档；模糊测试/纵深防御没有 | SECURITY.md |
 | 完整语义 | 回写/脏页/fsync/OOM 语义审计（fc-semantics.md）；权限 = 信任位（现状如此） | fc-semantics.md |
 | 性能剖析 | RTT 百分位 + sched_bench 真内核报告（step/osc 过；pollute=真发现，shortwin=语义不匹配） | scheduler.md |
 | 回归门禁 | 三层门禁：宿主 CI + golden diff + QEMU 网络冒烟 | tests/ |

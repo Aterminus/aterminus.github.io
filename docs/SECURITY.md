@@ -3,9 +3,24 @@
 
 # 安全状态与漏洞上报
 
-SkylineSystem 是个单用户的业余内核。现有的只是架构层面的加固，不是一层权限策略：没有 uid/gid，也没有文件权限位。发现问题请按本文末尾的流程来。
+SkylineSystem 的安全模型分两层：底层是架构级加固（地址空间隔离、SMEP/SMAP、KASLR、W^X 等），上层是 2026-12 落地的多用户与权限策略（内核凭据、文件属主与权限位、能力位、审计环、vperm 收紧）。细节见 [multiuser-security.md](skylinesystem/multiuser-security.md) 与 [uid-gid-vperm.md](skylinesystem/uid-gid-vperm.md)；发现问题请按本文末尾的流程来。
 
-## 已有的机制
+## 多用户与权限模型（2026-12）
+
+| 机制 | 位置 | 状态 |
+|---|---|---|
+| 内核凭据（uid/euid/suid/fsuid、gid 同理）| `kernel/src/arch/x86_64/security/cred.cpp`、`cred.h` | 有（`kernel.cred.v1` 布局未变） |
+| 用户库与登录 | `security/userdb.cpp`、`security/login.cpp` | 有：16 字节盐 + SHA-256 摘要、常量时间比较、5 次失败锁 60000 ms、16 条会话 |
+| exec 的 setuid/setgid | `SkyCredApplyExec`、`syscall/exec.cpp` | 有：04000/02000 位按文件属主/属组生效，`nosuid` 或无执行位忽略 |
+| securebits | `SkyCredSetSecurebits` | 有：6 个 Linux 同位常量，仅 root 可设，锁定位不可清；`SECBIT_NOROOT` 使 root 不再特权放行 |
+| 文件属主与权限位 | `skyext4/`、`skyfat/`、`syscall/{fops,cred_fs}.cpp` | 有：新建写 fsuid、umask、setgid 目录继承、chmod/chown/access/stat 规则、写 suid/sgid 文件清特殊位 |
+| 能力位 | `security/sky_cap.h`、`security/cap.cpp` | 有：14 个 Linux 同号能力位，root（未设 NOROOT）全放行，非 root 由 vperm 投影 |
+| 安全审计环 | `security/sec_audit.{h,cpp}` | 有：64 条环形缓冲、零堆分配、原子计数；6 类事件（部分类别已接线，见已知风险） |
+| vperm 收紧与 kill 门禁 | `kmod/perm.cpp`、`syscall/task.cpp` | 有：`VPERM_NATIVE_USER_MASK` 剥离 `PROC_SET_CRED`；非 root 跨 uid 发信号需 `CAP_KILL` |
+| SSFL 同步 | `SSFL/module/` | 有：setuid 家族完整判定、chown `-1` 语义并清 suid/sgid、prctl comm/no_new_privs、capget/capset 本地能力位 |
+| 桌面登录 | `programs/desktop/`、`settings/` | 有：登录门禁、锁定/切换用户、账户页签、会话列表 |
+
+## 架构级加固
 
 | 机制 | 位置 | 状态 |
 |---|---|---|
@@ -18,7 +33,7 @@ SkylineSystem 是个单用户的业余内核。现有的只是架构层面的加
 | 用户态取指禁止 | CPUID 报告支持时置 `CR4.UMIP`，内核态执行普通用户页指令会触发异常 | 有（按 CPUID 开启） |
 | 用户指针校验 | `ua.cpp` 查 `MM_USER` 并卡住用户半区上界（早期 HHDM 别名穿透的洞已堵上） | 有 |
 | syscall 入口校验 | 越界或未注册的槽返回 `-ENOSYS` | 有（第 9 轮审计） |
-| 敏感操作的可信位 | kill/exec/跨进程 mmap 都要求 `IsTrusted` | 有 |
+| 敏感操作的可信位 | kill/exec/跨进程 mmap 都要求 `IsTrusted`；vperm 收紧后非信任原生应用不能调凭据变更槽 | 有 |
 | 内核栈 | 默认 16KB，调用链深的地方用 32KB | 有（第 14 轮） |
 
 ### 2026-12 KASLR 启用与页保护补齐
@@ -46,10 +61,11 @@ ELF 装载器也补了一处：重定位和符号如果指向布局扫描时被�
 
 ## 边界
 
-下面这些是设计决定，不是等着修的 bug。
+下面这些是设计决定或已知策略限制，不是等着修的 bug。
 
-- 没有 uid/gid，没有权限位，没有 chmod/access。单用户系统，敏感操作靠每进程一个可信位来拦。
-- 用户态 ASLR 内核这边是支持的：ELF 装载器会处理 ET_DYN 的 load bias，只是树里的程序都按静态基址链接，没开而已。本文旧版写过「不支持用户态 ASLR」，那是错的（P3-79 措辞更正）。
+- 多用户模型不是 POSIX 的完整翻版：原生系统调用表没有 unlink/rmdir/rename/truncate 槽，删除/改名路径的父目录门禁与 sticky 规则未挂接、祖先目录逐级 X 检查未做（SSFL 侧的 unlink/rename 门禁是完整的）；securebits 已生效但无对外调用号。
+- SkyFAT 没有原生属主元数据，按固定策略合成 `root:root`、文件 0644、目录 0755，FAT 上的 chmod/chown 不落盘。
+- 用户态 ASLR 内核这边是支持的：ELF 装载器会处理 ET_DYN 的 load bias，只是树里的程序都按静态基址链接，没开而已。
 - 没有安全模块，也没有自己的 CVE 编号。SkyExt4 和 SkyFAT 是仓库原创实现，不在第三方 CVE 清单里；第三方移植的 lwIP 和 mpaland/printf 的 CVE 只能手工跟，见下面的观察清单。
 
 ## 已知风险
@@ -60,6 +76,10 @@ ELF 装载器也补了一处：重定位和符号如果指向布局扫描时被�
 4. 内置组件的版本没有钉到上游 tag，安全公告没法机械比对。
 5. 模块镜像被装进普通内核堆（`kmod_alloc`），映射成 RWX：`.ko` 的 text/rodata/data 没有分节页保护，模块代码也没有 W^X。能加载模块的人就能写自己的代码、写内核的可写数据——这跟 Linux 内核模块是同一级信任，谈不上沙箱。
 6. `KdllResolve(name, sym)` 返回裸地址，不 pin 住 provider。只有调用方同时持有该模块的 `KMOD_INJ_PIN`（或者一条消费者 import 边）时才安全；否则一次卸载/热替换就能把指针背后的代码释放掉。
+7. 多用户链路（登录界面、真机 setuid exec、sys_kill 门禁）只验证到全量编译与宿主测试，无头 QEMU 冒烟尚未复测。
+8. 安全审计环的 6 类事件里仅 vperm 拒绝（EPERM/ENOSYS）与 kill 拒绝已实际写入；`CRED_CHANGE`、`CRED_LOGIN_FAIL`、`FS_PERM_DENY`、`CAP_DENY` 已定义待挂接。
+9. SSFL 的 capget/capset 能力位是模块本地状态，不与内核 `sky_cap` 联动；`execve` 不继承 SSFL 本地 `comm`/能力位。
+10. vperm 收紧后，`LINUX_COMPAT` 行未收紧（保护 GCC 工具链与 SSFL）；`MEM_DEVMAP` 仍留在 `NATIVE_USER`（桌面帧映射依赖）。
 
 ## 漏洞上报
 

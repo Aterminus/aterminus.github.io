@@ -58,7 +58,7 @@
 | [oom-and-tlb-fix.md](./oom-and-tlb-fix.md) | PMM OOM 与 TLB shootdown 超时：同一个根因 | `kernel/src/mem/pmm.cpp`、`kernel/src/arch/x86_64/vmm/vmm.cpp` |
 | [pmm-boot-fix.md](./pmm-boot-fix.md) | 启动卡死在 VMM 初始化：根因分析与修复 | `kernel/src/mem/pmm.cpp`、`kernel/src/arch/x86_64/vmm/vmm.cpp` |
 | [xhci-roadmap.md](./xhci-roadmap.md) | xHCI 枚举深度（审计 C12）：集线器、HID 描述符、EP0 最大包长 | `kernel/modules/common/drivers/usb/xhci.cpp` |
-| [../SECURITY.md](../SECURITY.md) | 安全状态（架构级机制、明确的边界、已知风险）以及怎么上报漏洞 | — |
+| [../SECURITY.md](../SECURITY.md) | 安全状态（多用户与权限模型、架构级加固、已知边界与风险）以及怎么上报漏洞 | — |
 
 ## 设计取舍
 
