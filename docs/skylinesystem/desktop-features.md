@@ -1228,3 +1228,41 @@ Notepad 以前只能显示一屏文本，向下翻页要靠移动光标把内容
 - Explorer：发 `Ctrl+Alt+E` 等 `[explorer] readdir path=/mp` 完成，截 `desktop_features_explorer.ppm`（27 项，右侧滚动条可见，当前 Mint 主题面板）；输入 `theme` 后等日志过滤为 7/27，截 `desktop_features_explorer_search.ppm`；发 Esc 等查询变回 `(empty) matches=27/27`，这次先不退出窗口，避免门禁把时间耗在收尾上；新增断言 F1-F4。
 
 最后一次本地门禁输出 `DESKTOP FEATURES: PASS (0 warning(s))`；`desktop_features_settings.ppm` 里 5 个主题显示 4 行、右侧有滚动条，`desktop_features_notepad_open.ppm` 里 Win11 对话框右侧有滚动条，`desktop_features_explorer.ppm` 里 27 个条目带滚动条，`desktop_features_explorer_search.ppm` 里查询 `theme` 后标题显示 `7 / 27 items [syscall]`。串口里同时能看到 `[settings] search query=aurora matches=1/5`、`[wm] dialog: search owner=Notepad query=theme matches=5/8` 和 `[explorer] search query=theme matches=7/27`。内核侧改动通过 `qemu-smoke: PASS`（249 个内核导出），许可证说明见 `license.md`。
+
+## 18. 桌面外壳三项改造：首词图标、拖拽重排与 Task View（2026-12）
+
+### 18.1 未注册图标的程序：显示程序名第一个英文单词
+
+桌面没有位图图标注册表，此前任务栏药丸画 14×14 通用色块、macOS Dock 画标题首字母。现改为在图标位直接显示程序名第一个英文单词：
+
+- 新增 `programs/desktop/sky_app_label.{h,cpp}`：纯字符串模块，`first_word()` 做路径剥离 → 空格/分隔符切词 → camelCase/PascalCase 边界（`OpenFile` → `Open`、`HTTPClient` → `HTTP`，`X11`/`Wayland` 原样保留）→ 别名（`Skyline Console` → `Console`）→ 品牌前缀剥离（skyline/sky/system/os/app/application）→ 空/非 ASCII 回退 `?`；另提供 `capitalize`、`to_lower`、`truncate_chars`、`truncate_pixels`、`estimated_width`。
+- 任务栏药丸不再绘制通用色块，改为直接用首词作为标签（宽度按首词估算并截断，运行中 accent 下划线保留）；macOS Dock 42×42 图标位改用首词、首字母大写并按像素宽度截断（保留省略号）。
+- 覆盖 `Notepad`、`Settings`、`Explorer`、`Console`（`Skyline Console`）、`X11`、`Wayland` 等窗口；每个新标题首次绘制时输出串口标记 `[appicon] label title=<完整标题> word=<首词标签>`。
+- 宿主单测 `tests/desktop/sky_app_label_test.cpp` 已接入 CTest（`sky_app_label_test`，29 项全部通过）。
+
+### 18.2 底栏/程序坞鼠标拖拽重排与底栏上下吸附
+
+- 新增 `programs/desktop/sky_shell_drag.{h,cpp}` 纯状态机：按下 → PRESSED，位移超过 6px Chebyshev 阈值才进入 ACTIVE；释放返回 `active / was_click / cancelled / from_slot / to_slot / snap`。`to_slot` 是摘出被拖条目后剩余列表中的插入下标；上下吸附以屏幕中线 ±24px 为中性带，中性带回退当前 `bar_pos`。阈值内的按下/释放仍走原有点击（最小化/还原/聚焦）语义，不会误触发拖拽。
+- `main.cpp` 接线：任务栏药丸与 Dock 图标按下时启动状态机；拖动过程中绘制 accent 插入位置指示线（任务栏底/顶吸附另画 4px 边缘预览线）；释放时提交重排与吸附，若窗口在中途关闭则取消并输出 `[shell] drag cancel`。
+- 持久化策略层扩展 `programs/desktop/sky_policy.{h,cpp}`：新增 `SkyShellPersist` 覆盖层、`SkyPolicyOrderMap/OrderCommitDrag/OrderSet/OrderSnapshot`、`SkyPolicyLoadShellCfg/SaveShellCfg/ApplyPersistOverrides`。配置主路径 `/mp/desktop_shell.cfg`，兜底 `/tmp/desktop_shell.cfg`；`bar_pos=top|bottom` 与 `entry_order=console,Notepad,...` 保存用户拖拽结果。窗口重排只改显示顺序：仍存在的条目保序、新窗口追加末尾、已关闭窗口的键丢弃；`wm_client_by_order` 的 id 语义保持不变。
+- 主题兼容：`lua_glue.cpp` 的 `set_desktop_policy` 新增可选 `entry_order` 表预设，`get_desktop_policy` 返回当前顺序快照；主题脚本执行结束后 `SkyPolicyApplyPersistOverrides()` 回写用户保存的 `bar_pos`，因此切换 Windows/macOS/其它主题不丢失手动布局。
+- 宿主单测 `tests/desktop/test_shell_drag.cpp` 已接入 CTest（`test_shell_drag`，45 项检查全部通过）。
+- 串口标记：`[shell] drag begin`、`[shell] reorder id=<id> from=<a> to=<b>`、`[shell] bar_pos=<top|bottom> saved`、`[shell] drag cancel`。
+
+### 18.3 Win11 风格 Task View / 程序鸟瞰图
+
+- 新增 `programs/desktop/sky_taskview.{h,cpp}`：16:10 卡片网格布局、最近邻缩略图采样、卡片标题省略号截断、`TV_MAX_CARDS=12`；纯几何/采样辅助不依赖 WM 状态。
+- `main.cpp` 集成全屏 ARGB overlay（与开始菜单/对话框/登录门禁同一 `RegisterWindowAuto` + `ForceFullCompose` 机制）：
+  - 入口：Windows 任务栏开始按钮右侧固定 Task View 按钮（双叠窗图标），全局快捷键 **Ctrl+Alt+Tab**（PS/2 驱动无 F1–F12 keycode，故不用 F3）；macOS 顶栏/Dock 形态暂不放置按钮，但快捷键仍可用。
+  - 枚举 Console 主窗口 + 全部 `WmClient`（含最小化窗口）；缩略图源：Console/普通客户端取 `place.desk_surf` 内容区，Linux GUI 窗口取 `linux_surface_va`。
+  - 交互：点击卡片恢复最小化窗口、置顶并聚焦，然后关闭鸟瞰图；点击卡片右上关闭按钮走现有 `wm_client_close` / Console 关闭路径且鸟瞰图保持打开并重排；Esc / 点击遮罩空白 / 再点任务栏按钮 / 再次快捷键均可关闭；悬停卡片白边、当前焦点卡片 accent 描边。
+  - 输入隔离：打开期间焦点钉在 WM reader slot，底层客户端鼠标与 `linuxgui_keyboard` 转发门控，鼠标事件全部分流到鸟瞰图；关闭时丢弃模态期间堆积按键。主题重载时连同鸟瞰图关闭（`reason=policy`）。
+  - 动态更新：每帧轮询窗口数量与 pid 序列，集合变化才重绘并输出 `[taskview] layout n=<count>`。
+- 串口标记：`[taskview] open n=<count>`、`[taskview] close reason=<esc|toggle|focus|outside|policy>`、`[taskview] focus title=<标题>`、`[taskview] close_window title=<标题>`、`[taskview] layout n=<count>`。
+
+### 18.4 自动化验收脚本
+
+- 新增 `res/scripts/test/desktop_shell_rework_smoke.ps1`（纯 PowerShell 5.1+，无 Python）与说明 `desktop_shell_rework_smoke.md`：启动 QEMU → HMP 监控 `sendkey` / 鼠标 / `screendump` → 串口标记断言 → PPM 截图落盘。
+- 主要参数：`-Root/-Qemu/-Iso/-DiskImage/-OutDir/-WaitSeconds/-ActionWaitSeconds/-MonitorPort/-SnapshotFormat/-ReadOnlyDisk/-DryRun/-AllowPending/-RequireMarkers/-TaskViewKey`（默认 `ctrl-alt-tab`）/`-BarToggleKey`/`-MarkerOverrides`。默认把原盘复制到 `work\disk_copy.img` 再挂载，`-ReadOnlyDisk` 使用 `readonly=on` + `-snapshot`，全程不格式化原盘；缺盘时退出码 3（SKIP）。
+- 默认断言标记即 18.1–18.3 列出的 `[appicon]`、`[shell]`、`[taskview]` 串口行；脚本会交叉校验 `word` 是 `title` 的首个空白分词，并以首帧 PPM 头探测分辨率。PS2 鼠标为相对位移，点击/拖拽命中为按帧缓冲比例估算的坐标，真实断言以串口标记为准、PPM 截图为视觉证据。
+- 构建与测试结果：`cmake --build build --target programs` 生成全部程序与 `programs.saf`；`ctest` 22/22 通过（含 `sky_app_label_test` 与 `test_shell_drag`）。

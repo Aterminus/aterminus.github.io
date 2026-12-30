@@ -197,9 +197,11 @@ table 写法的可选覆盖字段：`bar_position`（`"top"` / `"bottom"`）、`
 
 每次执行 Lua 主题（包括 Settings 里重新加载）都会先调用 `SkyPolicyReset()`，再运行脚本。因此没写 `set_desktop_policy` 的旧主题会自动回到默认 Windows 形态；`theme_macos.lua`、`theme_windows.lua` 分别显式切到对应预设。
 
+用户手动拖拽底栏得到的布局由持久化覆盖层保存（主路径 `/mp/desktop_shell.cfg`，兜底 `/tmp/desktop_shell.cfg`）：`bar_pos=top|bottom` 与 `entry_order=console,Notepad,...`。主题脚本仍可写 `entry_order = { ... }` 作为预设顺序，但每次脚本执行结束后 `SkyPolicyApplyPersistOverrides()` 会把用户保存的 `bar_pos` 回写覆盖；条目显示顺序由 `SkyPolicyOrderMap()` 在收集窗口时按保存顺序重排，仍存在的条目保序、新窗口追加末尾、已关闭窗口的键丢弃，因此切换 Windows/macOS/其它主题不会丢失用户拖拽布局。保存格式损坏或文件缺失时自动回退主题预设，不阻断桌面启动。
+
 ### 3.6 `sky.get_desktop_policy()`
 
-返回当前策略 table，字段与上表一致：`shell`、`bar_position`、`bar_height`、`dock_height`、`control_side`、`control_style`、`accent_color`。桌面每次执行脚本后还会向串口打印一行当前策略，格式固定：
+返回当前策略 table，字段与上表一致：`shell`、`bar_position`、`bar_height`、`dock_height`、`control_side`、`control_style`、`accent_color`，以及当前持久化顺序快照 `entry_order`（空表表示尚未手动排序）。桌面每次执行脚本后还会向串口打印一行当前策略，格式固定：
 
 ```text
 [desktop] policy: shell=macos bar=top bar_h=28 dock_h=84 controls=left style=traffic_lights accent=0x0A84FF
