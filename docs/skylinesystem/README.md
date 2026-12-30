@@ -3,7 +3,7 @@
 
 # SkylineSystem 文档
 
-仓库根目录的 [README.md](../README.md) 讲系统是什么、怎么编、怎么跑。这个目录往下钻一层：内部是怎么搭起来的，以及为什么这么搭。
+项目是什么、怎么编、怎么跑见[项目总览](./overview.md)（原主仓库根 README 全文），抖音发布版长文见[项目简介（抖音发布版）](./douyin-release.md)。这个目录往下钻一层：内部是怎么搭起来的，以及为什么这么搭；目录手册、测试说明与桌面主线审计见[文档索引](../README.md)。
 
 这里的每条结论都对过 `kernel/`、`boot/` 和 `tools/` 下的源码，不是抄来的文案。注释里写着 `v3 FIX` 的地方，是真的坏过一次，修到第三回才对。
 
@@ -58,6 +58,25 @@
 | [oom-and-tlb-fix.md](./oom-and-tlb-fix.md) | PMM OOM 与 TLB shootdown 超时：同一个根因 | `kernel/src/mem/pmm.cpp`、`kernel/src/arch/x86_64/vmm/vmm.cpp` |
 | [pmm-boot-fix.md](./pmm-boot-fix.md) | 启动卡死在 VMM 初始化：根因分析与修复 | `kernel/src/mem/pmm.cpp`、`kernel/src/arch/x86_64/vmm/vmm.cpp` |
 | [xhci-roadmap.md](./xhci-roadmap.md) | xHCI 枚举深度（审计 C12）：集线器、HID 描述符、EP0 最大包长 | `kernel/modules/common/drivers/usb/xhci.cpp` |
+| [overview.md](./overview.md) | 项目总览（原主仓库根 README）：两层内核架构、目录结构、核心特性、快速开始、测试门禁、许可与致谢 | 全仓库 |
+| [douyin-release.md](./douyin-release.md) | 项目简介（抖音发布版，2026-11-22 快照）：总体布局、子系统、规模与权衡、演进、限制与上手路径 | 全仓库 |
+| [boot.md](./boot.md) | `boot/` 目录说明：SkylineBoot 固件与协议矩阵、文件布局、`/boot/skyboot.cfg`、SBP v1 交接 | `boot/` |
+| [kernel-modules-tree.md](./kernel-modules-tree.md) | `kernel/modules/` 模块树：目录结构、组件归属、MCR 编译规则与构建命令 | `kernel/modules/` |
+| [stdcpp.md](./stdcpp.md) | freestanding C++ 标准库：真实状态、设计约束与关键语义 | `lib/include/stdcpp/` |
+| [programs.md](./programs.md) | 用户态程序目录与各自职责 | `programs/` |
+| [menuconfig.md](./menuconfig.md) | 终端配置工具 menuconfig：文件、交互与生成的配置头文件 | `tools/menuconfig/`、`config/schema.txt` |
+| [ablib.md](./ablib.md) | ablib 基础库：内核与用户态共用 | `ablib/` |
+| [x86mem.md](./x86mem.md) | x86mem 移植副本的许可记录 | `ablib/arch/x86_64/x86mem/` |
+| [saf-format.md](./saf-format.md) | SAF 只读归档格式概述与节点规范 | `res/saf/` |
+| [ttf-ondemand.md](./ttf-ondemand.md) | TTF 按需加载器宿主验证：三个加载器逐字节对比 | `res/scripts/test/ttf_ondemand/` |
+| [ssfl-repo.md](./ssfl-repo.md) | SSFL 独立仓库说明：目录、构建与审计、实现内容、真实 Linux GCC、已知边界与验证 | `SSFL/` |
+| [tests.md](./tests.md) | 宿主测试套件总览与门禁入口 | `tests/` |
+| [tests-kmod.md](./tests-kmod.md) | kmod 子系统宿主测试门禁（正确性 / 负向 / fuzz / ASAN） | `tests/kmod/` |
+| [tests-memops.md](./tests-memops.md) | x86mem 宿主测试与吞吐基准 | `tests/memops/` |
+| [tests-stdcpp.md](./tests-stdcpp.md) | STL 独立测试工程 | `tests/stdcpp/` |
+| [desktop-shell-rework-smoke.md](./desktop-shell-rework-smoke.md) | 桌面外壳改造冒烟门禁说明：A/B/C 三工作流、登录门禁、参数、串口标记正则、坐标基准、退出码 | `res/scripts/test/desktop_shell_rework_smoke.ps1` |
+| [desktop-input-audit.md](./desktop-input-audit.md) | 只读审计：光标线程 / 输入延迟链路的数据流、延迟来源与修改建议 | `programs/desktop/`、`kernel/modules/common/drivers/` |
+| [desktop-perf-audit.md](./desktop-perf-audit.md) | 只读性能审计：桌面主线实测证据与瓶颈清单 | `programs/desktop/` |
 | [../SECURITY.md](../SECURITY.md) | 安全状态（多用户与权限模型、架构级加固、已知边界与风险）以及怎么上报漏洞 | — |
 
 ## 设计取舍

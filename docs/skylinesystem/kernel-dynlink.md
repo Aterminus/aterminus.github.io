@@ -177,7 +177,7 @@ KdllInject("vendor.demo.inject", PIN) 的实际效果：
 
 ### 5.1 格式
 
-沿用 res/saf/SPECS.md：
+沿用 [saf-format.md](./saf-format.md)（原 `res/saf/SPECS.md`）：
 
 ~~~text
 header = <QQ256sQ>  (magic, len, name, flags)

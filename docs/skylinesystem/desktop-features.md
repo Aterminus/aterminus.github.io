@@ -1262,7 +1262,7 @@ Notepad 以前只能显示一屏文本，向下翻页要靠移动光标把内容
 
 ### 18.4 自动化验收脚本
 
-- 新增 `res/scripts/test/desktop_shell_rework_smoke.ps1`（纯 PowerShell 5.1+，无 Python）与说明 `desktop_shell_rework_smoke.md`：启动 QEMU → HMP 监控 `sendkey` / 鼠标 / `screendump` → 串口标记断言 → PPM 截图落盘。
+- 新增 `res/scripts/test/desktop_shell_rework_smoke.ps1`（纯 PowerShell 5.1+，无 Python）与说明 [desktop-shell-rework-smoke.md](./desktop-shell-rework-smoke.md)：启动 QEMU → HMP 监控 `sendkey` / 鼠标 / `screendump` → 串口标记断言 → PPM 截图落盘。
 - 主要参数：`-Root/-Qemu/-Iso/-DiskImage/-OutDir/-WaitSeconds/-ActionWaitSeconds/-MonitorPort/-SnapshotFormat/-ReadOnlyDisk/-DryRun/-AllowPending/-RequireMarkers/-TaskViewKey`（默认 `ctrl-alt-tab`）/`-BarToggleKey`/`-MarkerOverrides`。默认把原盘复制到 `work\disk_copy.img` 再挂载，`-ReadOnlyDisk` 使用 `readonly=on` + `-snapshot`，全程不格式化原盘；缺盘时退出码 3（SKIP）。
 - 默认断言标记即 18.1–18.3 列出的 `[appicon]`、`[shell]`、`[taskview]` 串口行；脚本会交叉校验 `word` 是 `title` 的首个空白分词，并以首帧 PPM 头探测分辨率。PS2 鼠标为相对位移，点击/拖拽命中为按帧缓冲比例估算的坐标，真实断言以串口标记为准、PPM 截图为视觉证据。
 - 构建与测试结果：`cmake --build build --target programs` 生成全部程序与 `programs.saf`；`ctest` 22/22 通过（含 `sky_app_label_test` 与 `test_shell_drag`）。

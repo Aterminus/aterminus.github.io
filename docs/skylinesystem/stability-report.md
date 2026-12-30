@@ -3,7 +3,7 @@
 
 # 内核组件：稳定性与性能实测
 
-这份文件里的数字是这么来的：把内核真实源码（`kernel/src/mem/heap.cpp` 等）搬到 WSL/Linux 宿主上，只把依赖硬件的部分——页分配、自旋锁、日志、`cli`——换成垫片（`tests/common/`，清单在 `tests/README.md`）。然后套件跑随机混沌、定时压力和少量最小确定性回归。
+这份文件里的数字是这么来的：把内核真实源码（`kernel/src/mem/heap.cpp` 等）搬到 WSL/Linux 宿主上，只把依赖硬件的部分——页分配、自旋锁、日志、`cli`——换成垫片（`tests/common/`，清单在 [tests.md](./tests.md)）。然后套件跑随机混沌、定时压力和少量最小确定性回归。
 
 下面所有内容都出自 `tests/`，环境是 Ubuntu 24.04、g++ 14、`-O2`、单线程。`cd tests && bash ci.sh` 一条命令复现。种子写死（slub `0x9e3779b97f4a7c15`、fc `0x2545f4914f6cdd1d`、sched `0xdeadbeefcafebabe`），所以失败能重放。
 
@@ -108,7 +108,7 @@ cd tests && bash ci.sh         # slub + slub-poison + fc + fc-reg + sched
 | 多线程（fc-mt，4 线程 × 4 实例 × 30 万次操作，30% 脏写做跨实例广播，全程检查） | failures=0；TSAN 的理论竞态见审计 §0 |
 | 二次释放追踪与销毁 | 0 次真二次释放，无崩溃 |
 | 三条最小回归（`tests/fc/regression.cpp`） | `test_art_true_prefix_key`、`test_promote_inline_capacity_reuse`、`test_insert_fail_no_dangling` 全 PASS |
-| 逐路径吞吐 | get-hit 0.31M / get-miss 7.37M / promote 0.16M / invalidate 11.96M / idle_handler 1.59M ops/s（口径在 `tests/README.md`） |
+| 逐路径吞吐 | get-hit 0.31M / get-miss 7.37M / promote 0.16M / invalidate 11.96M / idle_handler 1.59M ops/s（口径在 [tests.md](./tests.md)） |
 
 上面全部是宿主单线程的活。「全过」意思是「这张表里的套件过了」。SMP 并发——多线程 per-CPU 缓存对全局 LRU——以及 QEMU 下的真实负载还开着（审计 §2 F5）。
 

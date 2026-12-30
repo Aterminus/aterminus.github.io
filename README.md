@@ -16,8 +16,9 @@ SkylineSystem 是一个从零写起的 x86_64 操作系统：启动路径、调�
 
 ## 文档
 
-文档放在 [`docs/`](docs/) 下，共 46 篇——架构笔记、设计台账、实测数据和调试报告，全部对着 `kernel/`、`boot/`、`tools/` 下的源码写，不从 changelog 抄。
+文档放在 [`docs/`](docs/) 下，共 66 篇——架构笔记、设计台账、实测数据和调试报告，全部对着 `kernel/`、`boot/`、`tools/` 下的源码写，不从 changelog 抄。
 
+- [项目总览](docs/skylinesystem/overview.md) —— 系统是什么、怎么编、怎么跑（原主仓库根 README）
 - [文档索引](docs/README.md) —— 入口页，按子系统分组
 - [完整文档地图](docs/skylinesystem/README.md) —— 每篇文档对应哪些源码
 - [架构与启动流程](docs/skylinesystem/architecture.md) —— 想读内部实现，从这里开始

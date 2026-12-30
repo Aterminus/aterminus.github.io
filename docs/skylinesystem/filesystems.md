@@ -86,7 +86,7 @@ NVMe / AHCI / USB MSC（ATA/ATAPI/RAM disk 未注册）
 
 ### 2.4 SAF
 
-SAF（Simple Archive Format）是只读树状归档，思路上接近 initramfs：镜像本身就是一棵带偏移值的目录树，内核按路径就能取文件，不需要块设备。这是 [chocabloc/SAF](https://github.com/chocabloc/saf) 的移植，不是自创格式——见根 README 的致谢列表。
+SAF（Simple Archive Format）是只读树状归档，思路上接近 initramfs：镜像本身就是一棵带偏移值的目录树，内核按路径就能取文件，不需要块设备。这是 [chocabloc/SAF](https://github.com/chocabloc/saf) 的移植，不是自创格式——见[项目总览](./overview.md) 的致谢列表。
 
 镜像布局（`fs/saf/saf.h`）：
 
@@ -143,4 +143,4 @@ int32_t file_cache_writeback_callback(const uint8_t *key, uint32_t key_len,
 - SkyFAT 已接入 VFS 挂载层并注册 `FS_FATFS`，核心读写和现代目录/元数据/检查接口通过 FAT12/16/32 宿主测试与 `fsck.vfat` 外部检查；`sys_mkdir`/`sys_readdir` 还没放开到 FAT 挂载点。
 - lwIP 接上了（e1000 82574L 加 DHCP/ICMP ping/TCP，经 `NetStackInit` 较晚拉起），见 [network.md](network.md)。
 - 分区层在休眠。`USE_VIRT_IMAGE` 让分区管理器跳过偏移计算，ext4 直接读裸 LBA；MBR/GPT 解析有，但没生效。
-- 真机磁盘兼容性还在反复。README 说现阶段不要上真机，这句仍然算数。
+- 真机磁盘兼容性还在反复。[项目总览](./overview.md) 里说现阶段不要上真机，这句仍然算数。

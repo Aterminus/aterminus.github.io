@@ -3,7 +3,7 @@
 
 # SkylineSystem 文档
 
-这里是 46 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
+这里是 66 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
 
 **从这里开始读：**[文档地图](skylinesystem/README.md) ·
 [架构与启动流程](skylinesystem/architecture.md) ·
@@ -93,11 +93,41 @@
 | [PMM OOM 与 TLB 超时](skylinesystem/oom-and-tlb-fix.md) | PMM OOM 和 TLB shootdown 超时，看着像两个问题，实为同一个根因。 |
 | [启动卡死在 VMM 初始化](skylinesystem/pmm-boot-fix.md) | 启动卡死在 VMM 初始化：根因分析与修复。 |
 
-## 发布流程（2）
+## 发布与许可（3）
 
 | 文档 | 内容 |
 |---|---|
 | [发布检查清单](skylinesystem/release.md) | 构建 / 主机 / 冒烟 / 长跑门禁矩阵，全绿才打标签。 |
 | [提交信息约定](skylinesystem/commit.md) | 提交信息与版本约定：`v<year>.<month>.<n>`。 |
+| [许可证总览](skylinesystem/license.md) | 内核链接例外、第三方许可边界、SPDX 检查与构建验证。 |
+
+## 项目总览与目录手册（16）
+
+| 文档 | 内容 |
+|---|---|
+| [项目总览](skylinesystem/overview.md) | SkylineSystem 项目总览（原主仓库根 README 全文）：两层内核架构、目录结构、核心特性、快速开始、测试门禁、许可与致谢。 |
+| [项目简介（抖音发布版）](skylinesystem/douyin-release.md) | 2026-11-22 仓库快照的长文简介：总体布局、各子系统、规模与权衡、演进、限制与上手路径。 |
+| [boot/ 目录说明](skylinesystem/boot.md) | SkylineBoot 引导器目录说明：固件与协议矩阵、文件布局、`/boot/skyboot.cfg`、SBP v1 交接。 |
+| [kernel/modules 模块树](skylinesystem/kernel-modules-tree.md) | 内核组件模块树：目录结构、组件归属、MCR 编译规则与构建命令。 |
+| [freestanding C++ 标准库](skylinesystem/stdcpp.md) | `lib/include/stdcpp/` 的真实状态、设计约束与关键语义实现。 |
+| [programs/ 用户态程序](skylinesystem/programs.md) | 用户态程序目录与各自职责。 |
+| [menuconfig 配置工具](skylinesystem/menuconfig.md) | 终端配置界面：文件、交互与生成的配置头文件。 |
+| [SAF 归档格式与规范](skylinesystem/saf-format.md) | SAF 只读归档格式概述与节点规范。 |
+| [ablib 基础库](skylinesystem/ablib.md) | 内核与用户态共用的基础库及其子目录。 |
+| [x86mem 移植说明](skylinesystem/x86mem.md) | x86mem 移植副本的许可记录。 |
+| [TTF 按需加载器宿主验证](skylinesystem/ttf-ondemand.md) | 三个字体加载器的逐字节对比验证。 |
+| [SSFL 仓库说明](skylinesystem/ssfl-repo.md) | SSFL 独立仓库的目录、构建与审计、实现内容、真实 Linux GCC、已知边界与验证。 |
+| [tests/ 宿主测试](skylinesystem/tests.md) | 宿主测试套件总览：混沌、压力、回归与门禁入口。 |
+| [tests/kmod](skylinesystem/tests-kmod.md) | kmod 子系统宿主测试门禁：正确性、负向、fuzz 与 ASAN。 |
+| [tests/memops](skylinesystem/tests-memops.md) | x86mem 宿主测试与吞吐基准。 |
+| [tests/stdcpp](skylinesystem/tests-stdcpp.md) | STL 独立测试工程（刻意不接入自动门禁）。 |
+
+## 桌面主线审计与冒烟（3）
+
+| 文档 | 内容 |
+|---|---|
+| [桌面外壳改造冒烟门禁](skylinesystem/desktop-shell-rework-smoke.md) | `desktop_shell_rework_smoke.ps1` 说明：A/B/C 三条工作流、登录门禁、参数、串口标记正则、坐标基准与退出码。 |
+| [光标线程 / 输入延迟链路只读审计](skylinesystem/desktop-input-audit.md) | PS/2 鼠标 → 主线程采样发布 → 光标线程贴图全链路的延迟来源、瓶颈与修改建议。 |
+| [桌面主线只读性能审计](skylinesystem/desktop-perf-audit.md) | 桌面主线实测证据、瓶颈清单（收益 / 风险 / 改动量排序）与修改建议。 |
 
 [完整文档地图](skylinesystem/README.md) 还列出了每篇文档对应的源码。所有文档均为 MIT 许可。
