@@ -55,6 +55,21 @@ ctest --test-dir build
 构建类型未显式指定时默认为 `Release`。架构由 menuconfig 选中的架构项解析，
 见 `cmake/SkyConfig.cmake` 里的 `SKY_ARCH_CONFIG`。
 
+### Release 与 Debug 构建
+
+`CONFIG_BUILD_DEBUG`（menuconfig 键，默认 `n`）区分两类构建：
+
+| 口径 | Release（默认） | Debug |
+|---|---|---|
+| 配置文件 | `config/default.config`（或缺省） | `config/debug.config`（`CONFIG_BUILD_DEBUG=y`） |
+| CMake 二进制目录 | `build/` | 独立 `build-debug/` |
+| 配置命令 | `cmake -S . -B build -G Ninja` | `cmake -S . -B build-debug -G Ninja -DSKY_CONFIG_FILE="$PWD/config/debug.config"` |
+| 自检 / demo 模块 | 不编入启动事务、不执行（见 [kernel-modules.md §13.1](kernel-modules.md)） | 完整保留，供自检与注入调试 |
+| QEMU 门禁 | Release 冒烟，默认**不要求**自检 PASS | Debug 自检门禁，`--require-selftest` 断言自检通过 |
+
+配置文件名 `config/debug.config` 与 `qemu_smoke.sh --require-selftest` 参数均已在
+仓库与 CI 中落地；Debug job 使用独立 `build-debug/` 目录，与 Release job 并行运行。
+
 ### 磁盘镜像 staging 与 QEMU 冒烟
 
 内核从 ext4 磁盘镜像挂载的 `/mp/desktop.elf`、`/mp/hw.elf` 启动用户态程序，
@@ -64,19 +79,33 @@ ctest --test-dir build
 根的 `disk.img`；`doom.wad` / 字体存在时才写入，linuxgui 与协议栈 ELF 通过原有
 打包脚本增量入盘。镜像或 e2tools 缺失时跳过写盘，不影响纯宿主构建。
 
-CI 的 `kernel-build` 会在构建 `programs` 前新建 256M `disk.img`：
+CI 的 `kernel-build`（Release）会在构建 `programs` 前新建 256M `disk.img`：
 
 ```sh
 truncate -s 256M disk.img
 mkfs.ext4 -q -F -O metadata_csum disk.img
 cmake --build build --target programs -j2
+# Release 冒烟：不传 --require-selftest，默认不要求自检 PASS 行
 sh res/scripts/test/qemu_smoke.sh --wait 420 --disk disk.img
 ```
 
-冒烟等待串口出现 `desktop ready`，失败时打印 `STALL WATCHDOG` / panic 检查结果
-以及串口日志最后 80 行。`cmake -P` 调用的 `-D` 参数必须整体加引号，例如
-`"-DSKY_STAGE_IMG=${SKY_ROOT_DIR}/disk.img"`；写成 `-DKEY="value"` 会把双引号
-保留进变量值，导致 `EXISTS` 判断失败、staging 被静默跳过。
+Debug 自检门禁走独立 `build-debug` 目录与 `config/debug.config`，复用（或新建）
+`disk.img` 后跑带自检断言的冒烟：
+
+```sh
+cmake -S . -B build-debug -G Ninja -DSKY_CONFIG_FILE="$PWD/config/debug.config"
+cmake --build build-debug --target kernel -j2
+cmake --build build-debug --target lib -j2
+cmake --build build-debug --target programs -j2
+cmake --build build-debug --target iso -j2
+# Debug 自检门禁：--require-selftest 额外断言 KMOD_SELFTEST PASS 行
+sh res/scripts/test/qemu_smoke.sh --require-selftest --wait 420 --disk disk.img
+```
+
+冒烟等待串口出现 `desktop ready`（或 `--no-desktop` 等待 BOOT 模块就绪），失败时打印
+`STALL WATCHDOG` / panic 检查结果以及串口日志最后 80 行。`cmake -P` 调用的 `-D`
+参数必须整体加引号，例如 `"-DSKY_STAGE_IMG=${SKY_ROOT_DIR}/disk.img"`；写成
+`-DKEY="value"` 会把双引号保留进变量值，导致 `EXISTS` 判断失败、staging 被静默跳过。
 
 ## 3. menuconfig 配置链路
 
@@ -135,7 +164,7 @@ menuconfig --schema PATH ...
 | 架构 | `CONFIG_ARCH_AARCH64` | bool | n | 占位，工具链移植中 |
 | 架构 | `CONFIG_ARCH_RISCV64` | bool | n | 占位，工具链移植中 |
 | 架构 | `CONFIG_ARCH_LOONGARCH64` | bool | n | 占位，工具链移植中 |
-| 内核 | `CONFIG_BUILD_DEBUG` | bool | n | 调试符号与断言，关部分优化 |
+| 内核 | `CONFIG_BUILD_DEBUG` | bool | n | 调试符号与断言，关部分优化；=y 时编入并执行内核自检、保留 demo/扩展模块，=n（Release）下自检与 demo 不加载/不执行 |
 | 内核 | `CONFIG_KASLR` | bool | y | 内核映像/符号基址随机化 |
 | 内核 | `CONFIG_HOST_CPU_EXTENSIONS` | bool | y | 允许使用宿主 SIMD / 现代指令扩展 |
 | 内核 | `CONFIG_KERNEL_X86MEM` | bool | n | x86 实/保护内存直拷路径 |
@@ -159,8 +188,10 @@ menuconfig 自测（Ubuntu 24.04，g++ 17）：
 `# KEY is not set` 解析为关闭、头文件守卫宏存在。
 
 CMake 侧门禁：`check` 目标调 `ctest --test-dir <build> --output-on-failure`。
-宿主测试套件在 `tests/` 下，各套件自带 `CMakeLists.txt` 独立可配；
-`tests/uidgid/` 的凭据策略测试见 [uid-gid-vperm.md](uid-gid-vperm.md)。
+宿主测试套件在 `tests/` 下，各套件自带 `CMakeLists.txt` 独立可配；新增宿主套件
+（含 SAF 归档往返/兼容性的 `saf_test`）一律在 `tests/CMakeLists.txt` 注册为 CTest
+用例，由 `ctest` 统一覆盖，CI `host-suites` 步骤自动跑。`tests/uidgid/` 的凭据策略
+测试见 [uid-gid-vperm.md](uid-gid-vperm.md)。
 
 ## 5. 已知边界
 

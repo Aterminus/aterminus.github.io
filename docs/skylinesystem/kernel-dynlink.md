@@ -177,17 +177,20 @@ KdllInject("vendor.demo.inject", PIN) 的实际效果：
 
 ### 5.1 格式
 
-沿用 [saf-format.md](./saf-format.md)（原 `res/saf/SPECS.md`）：
+沿用 [saf-format.md](./saf-format.md)：当前为扁平 v2 哈希索引格式，而非旧 v1 树形布局：
 
 ~~~text
-header = <QQ256sQ>  (magic, len, name, flags)
-folder = header + u64 num_children + u64 children[]
-file   = header + u64 size + u64 addr
+header = { magic, version=2, flags, total_size, file_count,
+           files_off, hash_off, hash_count, str_off, str_size,
+           data_off, data_size, crc32, reserved }   // 96 B
+record = { name_off(u32), flags(u32), name_hash(u64), data_off(u64), size(u64) } // 32 B
+buckets = hash_count × u32（记录下标+1；开放寻址线性探测）
 ~~~
 
-tools/bin/make_modules_saf 把输入目录下所有 .ko 递归收集、按 basename
-平铺到 root folder，确定性排序，写出一个不含目录嵌套的 SAF。内核解析器
-saf.cpp 只信任 root folder + file 节点，所有 offset 都做边界检查。
+`tools/bin/make_modules_saf` 把输入目录下所有 `.ko` 递归收集、按 basename 展平为单一
+扁平命名空间（重复 basename 用哈希 + 名字精确比较拒绝），确定性排序后以 SAF v2 写出；
+归档中没有目录记录、子项数组或根目录节点。内核解析器 `saf.cpp` 只接受该扁平 v2，
+独立校验 magic/version、区间边界、哈希桶、名字哈希、升序去重与 CRC32。
 
 ### 5.2 构建与打包
 

@@ -29,7 +29,7 @@ kernel/modules/
 │   ├── partition/               #   MBR/GPT 分区管理
 │   └── smbios/                  #   SMBIOS 表解析
 ├── x86_64/                      # x86_64 专属组件实现（平台/驱动/syscall 家族）
-│   ├── components/              #   40 个 KCOMPONENT_BEGIN/END 组件壳 -> 独立 .ko
+│   ├── components/              #   41 个 KCOMPONENT_BEGIN/END 组件壳 -> 独立 .ko（ssfl_linux.ko 另由 SSFL 仓产出）
 │   │   ├── arch/                #     acpi/apic/irq/smp 平台组件
 │   │   ├── time/                #     pit/hpet/rtc 时间组件
 │   │   ├── sched/               #     sched core/install + 调度策略座位组件
@@ -46,9 +46,9 @@ kernel/modules/
 │   └── syscall/                 #   全部 syscall 实现家族（固定槽经治理表注册）
 ├── aarch64/                     # 其它架构的组件实现占位（构建参数存在，尚未启用）
 ├── mcr/                         # MCR（module compile rules）：*.sources 清单目录
-└── loadable/                    # 18 个 demo/扩展 .ko 源码
-                                 #   make modules 产出 kernel/bin-x86_64/modules/*.ko；
-                                 #   make modules-saf 把 58 个 .ko 打成 modules.saf；
+└── loadable/                    # 18 个 demo/扩展 .ko 源码（仅 CONFIG_BUILD_DEBUG=y 时编译/打包）
+                                 #   cmake --build build --target kernel 产出组件 .ko 与 modules.saf；
+                                 #   Release 打包 42 个 .ko，Debug 额外加入 18 个 demo（共 60 个）；
                                  #   KMOD_MF_BOOT 由 KmodBootLoad() 启动加载，
                                  #   其余可由 KdllInject 运行期注入（demo_inject/late）
 ```
@@ -91,17 +91,29 @@ Tier0 的 klib 公共工具对所有模块开放，两种用法：
 
 ## 构建
 
-```bash
-make -C kernel                 # kernel 镜像（Tier0 + 共享实现库 + 生成的 .kout 表）
-make -C kernel modules         # 18 demo + 40 组件 .ko
-make -C kernel modules-saf     # 58 .ko -> bin-x86_64/modules.saf
-make -C kernel modules-check   # 58 .ko 段/重定位白名单自检
+构建入口是顶层 CMake（旧手写 Makefile 已退役）；完整目标与配置口径见
+[build-cmake-menuconfig.md](build-cmake-menuconfig.md)。模块侧流水线：
+
+```sh
+# Release
+cmake -S . -B build -G Ninja
+cmake --build build --target kernel -j2      # 内核 + 组件/demo .ko + modules.saf
+
+# Debug（独立目录，config/debug.config，保留 demo 与自检）
+cmake -S . -B build-debug -G Ninja -DSKY_CONFIG_FILE="$PWD/config/debug.config"
+cmake --build build-debug --target kernel -j2
 ```
+
+* 全部 `.ko` 由打包工具打成一个 `modules.saf`，当前为 **SAF v2 扁平键值索引格式**
+  （无目录树；按名哈希 + 开放寻址桶表索引，仅支持 v2；格式说明见
+  [saf-format.md](saf-format.md)）。
+* `modules-check` 对 `.ko` 段/重定位白名单做自检；Release 下 demo/自检按
+  `CONFIG_BUILD_DEBUG` 门控裁剪（见 [kernel-modules.md §13.1](kernel-modules.md)）。
 
 组件壳用 `-DKMOD_COMPONENT_AS_KO=1` 编译成独立 .ko（`KCOMPONENT_*` 映射到
 `.kmod_manifest`/`.in`/`.out`），不再生成 `.kbuiltin.*` 静态段。新增组件壳
 调用新的 kernel 实现符号时无需改任何导出清单：先有组件 .ko，再构建 kernel
-（顶层 `make kernel` 的顺序），`.kout` 表会在链接前自动重新生成。
+（CMake 目标依赖顺序保证），`.kout` 表会在链接前自动重新生成。
 
 ## 迁移约束
 

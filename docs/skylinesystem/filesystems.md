@@ -86,20 +86,28 @@ NVMe / AHCI / USB MSC（ATA/ATAPI/RAM disk 未注册）
 
 ### 2.4 SAF
 
-SAF（Simple Archive Format）是只读树状归档，思路上接近 initramfs：镜像本身就是一棵带偏移值的目录树，内核按路径就能取文件，不需要块设备。这是 [chocabloc/SAF](https://github.com/chocabloc/saf) 的移植，不是自创格式——见[项目总览](./overview.md) 的致谢列表。
+SAF（Simple Archive Format）在当前 SkylineSystem 中采用 **v2 扁平键值索引格式**：
+没有目录树，所有文件处在同一扁平命名空间，镜像由“文件记录数组 + 开放寻址哈希桶表 +
+字符串表 + 数据区”组成；内核按文件名经 FNV-1a 64-bit 哈希查桶即可直接取文件，不需要
+块设备，也不需要按目录路径递归。格式思路受 [chocabloc/SAF](https://github.com/chocabloc/saf)
+启发，但二进制布局已改为 SkylineSystem 自有的扁平 v2（与旧 v1 树形布局不兼容）。
 
-镜像布局（`fs/saf/saf.h`）：
+镜像布局（完整字段表见 [saf-format.md](saf-format.md)，常量见 `kernel/include/fs/saf/saf.h`）：
 
 ```
-#define MAGIC_NUMBER 0x766863726c706d73   // per-node header check
-
-// node header: magic | len | name[256] | flags(bit0=IS_FOLDER)
-// file node: hdr + size + addr(content offset within the image)
-// directory node: hdr + num_children + children[](array of child-node offsets)
+archive header: magic | version=2 | flags | total_size | file_count |
+                files_off | hash_off | hash_count | str_off | str_size |
+                data_off | data_size | crc32 | reserved
+file record:    name_off(u32) | flags(u32) | name_hash(u64) |
+                data_off(u64) | size(u64)
+hash buckets:   hash_count × u32（记录下标+1，开放寻址线性探测）
+string table:   按文件记录顺序拼接的 NUL 结尾唯一文件名
+data region:    文件内容，逐项 8 字节对齐
 ```
 
 - `initrd_mount(image)` 把镜像包成 VFS 的 `initrdMount` 并挂上。
-- `initrd_find(path, base, cur)` 递归走 `children[]` 偏移树解析路径。
+- `initrd_open` 按文件名查哈希桶并精确比较名字，命中后直接按记录 `data_off/size` 取数据；
+  `dir_at` 按记录下标顺序枚举文件（没有目录项、不递归路径）。
 - `open/read/dir_at` 回调全走 VFS 接口，和 SkyExt4、SkyFAT 在同一层派发。
 - 用途是把挂盘之前就要用的 ELF、字体和资源塞进 ISO 或硬盘镜像里。
 

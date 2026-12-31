@@ -80,7 +80,7 @@ cli（组件图初始化全程外部中断保持关闭）
                                                   → KdllInit() 常驻核心服务
 ```
 
-第 2 层：DynModule 图。SkylineBoot 通过 SBP v1 把 `/boot/modules.saf` 放进 `skyboot_info.modules[]`；`main.cpp` 的 `GetBootModuleCount()`/`GetBootModuleInfo()` 把它交给 kmod 层，`KmodSafIngest()` 解析归档，把镜像里 58 个 `.ko` 全注册进镜像池（`kernel.*` 标可信）。然后 `KmodBootLoad()` 按提供者优先的顺序加载 43 个启动模块（治理自动拉依赖），每个走绑定 → 应用 → 初始化。
+第 2 层：DynModule 图。SkylineBoot 通过 SBP v1 把 `/boot/modules.saf` 放进 `skyboot_info.modules[]`；`main.cpp` 的 `GetBootModuleCount()`/`GetBootModuleInfo()` 把它交给 kmod 层，`KmodSafIngest()` 解析归档（当前 `modules.saf` 为 **SAF v2 扁平键值索引格式**，仅接受 `SAF2ARCH`/version=2，无目录树或 v1 兼容分支），把镜像里的 `.ko` 全注册进镜像池（`kernel.*` 标可信）。然后 `KmodBootLoad()` 按提供者优先的顺序加载 BOOT 模块（治理自动拉依赖），每个走绑定 → 应用 → 初始化。
 
 ```text
 kernel.arch.acpi → kernel.arch.apic → kernel.time.pit/hpet/rtc → kernel.fs.cache
@@ -93,7 +93,7 @@ kernel.arch.acpi → kernel.arch.apic → kernel.time.pit/hpet/rtc → kernel.fs
   → kernel.net.netdev → kernel.net.lwip → kernel.user.init
 ```
 
-之后任何时候都能用 `KdllInject()` 按名注入 DynModule（`kernel.dynlink.v1`）；见 [kernel-dynlink.md](kernel-dynlink.md)。`KMOD_SELFTEST`（14 个用例）在 `sti` 之前单线程跑完。接着 Tier 0 收尾：
+之后任何时候都能用 `KdllInject()` 按名注入 DynModule（`kernel.dynlink.v1`）；见 [kernel-dynlink.md](kernel-dynlink.md)。`KMOD_SELFTEST` 只在 **Debug 构建**（`CONFIG_BUILD_DEBUG=y`）编入并在 `sti` 之前单线程跑完；Release 构建不编入、不执行自检，demo/扩展模块也不进启动事务（门控口径见 [kernel-modules.md §13.1](kernel-modules.md)）。接着 Tier 0 收尾：
 
 ```text
 PrintFSERIAL=1 → sys_sysinfo_init() → sti
@@ -106,6 +106,28 @@ PrintFSERIAL=1 → sys_sysinfo_init() → sti
 1. PIT 处理程序还没就位之前，IRQ0 不能开罩。所以图里把 `IOAPIC::RemapIRQ(IRQ0→vec32)` 单独放在自己的组件 `kernel.arch.irq` 里（依赖：apic、time.pit、arch.smp），`x86_64_init` 开头就是 `cli`。否则一条乱入的 IRQ 会在 kprintf 握着 `ptf_lock` 的时候落进「未处理 IRQ → 打印」的路径，递归自死锁看起来就像随机卡启动。
 2. 引导栈比老那串写死的调用链更深，因为组件图加上日志本身就深。`start.S` 在 `.bss` 里显式开了 64 KiB 的 `__boot_stack`，不再信引导器留下的栈。
 3. 初始化线程入队之前必须先 `cli`。要是中断驱动的调度在它刚入队就选中了它，RIP 会落在一份没填完的上下文上，机器当场就死。
+
+### 启动里程碑耗时（改前/改后证据）
+
+下表串口里程碑以 HEAD `0f358c25` 为改前基线，改后为扁平 SAF v2 哈希索引 + 模块加载
+优化落地后的 Release 构建（`CONFIG_BUILD_DEBUG=n`）。测量口径：QEMU
+`-machine q35 -cpu max` 默认 TCG 软件模拟，带 `disk.img`，串口里程碑时间戳；改前/改后各
+3 次冷启动，表中为范围。
+
+| 里程碑 | 改前（HEAD 0f358c25，v1 树形 + 60 `.ko`） | 改后（扁平 v2 哈希索引 + 42 `.ko` + 加载优化） |
+|---|---|---|
+| `arch_init` | 0.80–0.82 s | 0.46–0.54 s |
+| `kmod_init`（`KmodInit` 起点） | 0.87–0.89 s | 0.51–0.60 s |
+| `saf_ingest`（`KmodSafIngest` 解析入池） | 1.17–1.21 s | 0.56–0.66 s（中位 0.61 s） |
+| `kmod_boot_done`（BOOT 模块加载完成） | 4.69–4.86 s（中位 4.78 s） | 3.58–3.91 s（中位 3.73 s） |
+| `desktop_ready` | 25.7–31.0 s（旧测） | 23.1–26.3 s |
+
+> 体积口径：`modules.saf` 从 8,674,008 B / 60 `.ko` 降至 1,548,536 B / 42 `.ko`；
+> 串口日志从 975–978 行 / 72.5–72.8 KB 降至 508–509 行 / 36.6–36.9 KB。`desktop_ready`
+> 属用户态与宿主调度噪声较大，仅作参考；内核 `saf_ingest` 中位约 -48%，
+> `kmod_boot_done` 中位约 -22%。
+> 详细 SAF 布局与证据见 [saf-format.md](saf-format.md)；DEBUG 门控对自检/demo 的裁剪
+> 影响启动路径，见 [kernel-modules.md](kernel-modules.md)。
 
 ## 4. 地址空间与安全
 

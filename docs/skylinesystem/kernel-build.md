@@ -238,10 +238,10 @@ ld <obj...> [x86mem/memops.o] -nostdlib -static -z max-page-size=0x1000 \
 ```text
 KmodInit()                 # 注册表/能力/座位/syscall 契约表/KdllInit
 KmodBootIngest()           # 扫描 SkylineBoot module: /boot/modules.saf
-  └─ KmodSafIngest()       # 解析 root folder，58 个 .ko 入池
+  └─ KmodSafIngest()       # 解析扁平 SAF v2 哈希索引，Release 42 / Debug 60 个 .ko 入池
        └─ kernel.* → trusted=true（保留名/能力/固定 syscall 槽）
        └─ vendor.* → trusted=false（STRICT 能力策略）
-KmodBootLoad()             # 43 个 BOOT 模块
+KmodBootLoad()             # Release 42 / Debug 60 个 BOOT 模块
   └─ KmodGovLoad() 逐模块：依赖闭包 → 拓扑排序 → bind/apply/init
        └─ provider="kernel" 查 .kout（contract/ABI/size 校验）
        └─ provider=组件 .ko 查其 .out
@@ -334,13 +334,13 @@ SkylineBoot 读取 /boot/skyboot.cfg，加载 /boot/kernel 和该入口唯一的
       /boot/modules.saf
   → 按 SBP v1 填 skyboot_info.modules[]，RDI 传 info 的 HHDM 指针
   → main.cpp GetBootModuleCount/Info 取得 SAF 原始镜像
-  → KmodBootIngest() 识别 .saf，KmodSafIngest 解析 root folder
+  → KmodBootIngest() 识别 .saf，KmodSafIngest 解析扁平 v2 文件表与哈希桶
        → 每个 .ko Inspect + 登记到镜像池（kernel.* = trusted）
-  → KmodBootLoad() 加载 43 个 KMOD_MF_BOOT 模块（依赖拓扑）
+  → KmodBootLoad() 加载 Release 42 / Debug 60 个 KMOD_MF_BOOT 模块（依赖拓扑）
   → KmodElfLoadImage() 解析 .in/.out/.kmod_manifest、应用重定位，
       未定义符号按 .kout（含 kernel.component.v1）解析
   → governance：契约/版本/能力/依赖/回填/init（失败逆序回滚）
-  → 15 个非 BOOT demo 留在池中，供 KmodLoadVersion / 热替换 / selftest 使用
+  → Debug 另保留 18 个非 BOOT/回归 demo 模块（合计 60 个），供 KmodLoadVersion / 热替换 / selftest 使用
 ```
 
 注意：组件 .ko 与 demo .ko 都通过 `modules-saf` 自动进 SAF；`res/skyboot.cfg`
@@ -408,22 +408,27 @@ SkylineBoot 读取 /boot/skyboot.cfg，加载 /boot/kernel 和该入口唯一的
 
 ## 6. 验证门禁（构建后跑什么）
 
-```bash
-# 1) 内核/组件构建 + .ko 契约
-make SkylineSystem-x86_64.iso -j4
-make -C kernel modules-check                 # 58/58 [OK]
+> 构建入口已切换为顶层 CMake；旧 `make` 命令仅为历史台账，当前口径以
+> [build-cmake-menuconfig.md](build-cmake-menuconfig.md) 为准。
 
-# 2) 宿主测试（加载器/拓扑/能力/治理/组件模型/共享服务）
-cd tests && make -B kmod && ./bin/kmod_test          # PASS 7/7
-make -B kmod-asan && ./bin/kmod_test_asan            # ASAN 0 报告
+1. **内核/组件构建 + `.ko` 契约**：`cmake --build <build> --target kernel`，
+   `modules-check` 目标做段/重定位白名单自检。
+2. **宿主测试（CTest）**：`ctest --test-dir build --output-on-failure` 统一跑
+   kmod 加载器/拓扑/能力/治理/组件模型/共享服务、SAF `saf_test` 等全部注册套件。
+3. **QEMU 串口门禁（Release）**：默认 Release ISO 冒烟，不传 `--require-selftest`，
+   不要求自检 PASS 行；等待桌面就绪并拒绝 STALL/PANIC/异常/HALTED。
+4. **QEMU 自检门禁（Debug）**：`config/debug.config` + 独立 `build-debug` 目录构建，
+   `qemu_smoke.sh --require-selftest` 额外断言 `KMOD_SELFTEST PASS n/n`。
+   Release 下自检与 demo/扩展模块不编入启动事务、不执行（门控口径见
+   [kernel-modules.md §13.1](kernel-modules.md)）。
 
-# 3) QEMU 串口门禁（Windows PowerShell）
-pwsh -File res/scripts/test/kmod_smoke.ps1 `
-     -Root C:\ZSY\SkylineSystem -WaitSeconds 200 -MinBuiltins 30
-# 期望：KMOD SMOKE: PASS
-#       KMOD_SELFTEST PASS 14/14
-#       saf: 58 .ko accepted / kernel exports: 260
-#       boot load: 43 requested, 43 ready, 0 failed
+历史口径（旧 Makefile + 旧 Release 全量自检时期的串口期望）：
+
+```text
+KMOD SMOKE: PASS
+KMOD_SELFTEST PASS 14/14
+[kmod] saf: 58 .ko accepted / kernel exports: 260
+[kmod] boot load: 43 requested, 43 ready, 0 failed
 ```
 
 ## 7. 常见构建问题

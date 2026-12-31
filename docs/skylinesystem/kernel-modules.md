@@ -27,7 +27,7 @@
 | 层 | 内容 | 镜像后端 / 可否热替换 | 代码位置 |
 |---|---|---|---|
 | **Tier 0 核心** | 启动、页表、中断、上下文切换、syscall 入口、模块加载器、回滚机制、能力注册表、组件句柄/生命周期 | 固定，不可模块化 | `kernel/src/arch/x86_64/kmod/`、arch 核心 |
-| **DynModule（组件 .ko）** | 40 个原组件壳（平台/时间/SMP、syscall 家族、驱动、文件系统、协议栈、调度/分配策略、dosvm） | 独立 ET_REL .ko，从 **modules.saf** 加载；kernel.* 为 trusted | `kernel/modules/`、`bin-x86_64/components/**/*.ko` |
+| **DynModule（组件 .ko）** | 41 个原组件壳 + `ssfl_linux.ko`（Release 共 42 个；Debug 另含 18 个 demo，共 60 个） | 独立 ET_REL .ko，从 **modules.saf** 加载；kernel.* 为 trusted | `kernel/modules/`、`bin-x86_64/components/**/*.ko` |
 | **resident 核心节点** | pmm/vmm/heap/syscall 入口 | 无代码镜像，仅模块表 READY 节点 | `kdll.cpp` |
 | **DynModule（relocatable）** | 外部实现/扩展/诊断；ET_REL `.ko` | 运行期布局/重定位；加载/热替换/卸载/注入（受治理） | `kernel/modules/loadable/`、任意外部 `.ko` |
 
@@ -278,14 +278,43 @@ trusted 组件 .ko（manifest 名 kernel.*，从 modules.saf 加载）不允许�
 
 ## 13. 构建与使用
 
-```bash
-# 内核模块（.ko）
-make -C kernel modules          # -> 18 demo + 40 组件 .ko
-make -C kernel modules-saf      # -> kernel/bin-x86_64/modules.saf
-make -C kernel modules-check    # readelf 契约自检（58 个 .ko）
-# ISO 构建把 58 个 .ko 打成 /boot/modules.saf，res/skyboot.cfg 只挂这一个 module
-# 内核启动: KmodInit -> KmodBootIngest(解析 modules.saf) -> KmodBootLoad(KMOD_MF_BOOT)
+当前构建入口是顶层 CMake（旧手写 Makefile 已退役）；命令、目标名与配置口径见
+[build-cmake-menuconfig.md](build-cmake-menuconfig.md)。模块侧流水线：
+
+```sh
+# Release（默认，CONFIG_BUILD_DEBUG=n）
+cmake -S . -B build -G Ninja
+cmake --build build --target kernel -j2     # 内核 + 组件/demo .ko + modules.saf
+cmake --build build --target iso  -j2
+
+# Debug（CONFIG_BUILD_DEBUG=y，独立 build-debug 目录）
+cmake -S . -B build-debug -G Ninja -DSKY_CONFIG_FILE="$PWD/config/debug.config"
+cmake --build build-debug --target kernel -j2
+cmake --build build-debug --target iso  -j2
 ```
+
+* `modules.saf` 由打包工具以 **SAF v2 扁平键值索引格式** 产出（无目录树；FNV-1a 64
+  哈希 + 开放寻址桶表按名查找），内核 ingest 只接受该 v2（`SAF2ARCH`），不再兼容旧
+  v1 目录树归档；
+  格式与体积/耗时口径见 [saf-format.md](saf-format.md)。
+* ISO 构建把全部 `.ko` 打成 `/boot/modules.saf`，`res/skyboot.cfg` 只挂这一个 module。
+* 内核启动路径：`KmodInit` → `KmodBootIngest`（解析 `modules.saf`）→
+  `KmodSafIngest` 入池 → `KmodBootLoad`（`KMOD_MF_BOOT`）。
+
+### 13.1 DEBUG 门控：自检与 demo 在 Release 下不加载/不执行
+
+`CONFIG_BUILD_DEBUG`（menuconfig 键，默认 `n`）控制调试与诊断内容是否进构建、
+是否在启动期执行：
+
+| 内容 | Release（`CONFIG_BUILD_DEBUG=n`） | Debug（`CONFIG_BUILD_DEBUG=y`） |
+|---|---|---|
+| `KMOD_SELFTEST` 内核自检（拓扑/引用计数/回滚/热替换/座位/共享服务/跨 .ko 解析等） | **不编入、不执行** | 完整编入，`sti` 前单线程跑完，串口报 `KMOD_SELFTEST PASS n/n` |
+| demo / 扩展 `.ko`（`vendor.demo.*`、负向 `badinit/badcap/cycle_*` 等） | **不加载进启动事务**，不参与 BOOT 拓扑 | 完整入池，可由 `KdllInject` 注入并被自检用例拉起 |
+| 其他诊断打点 / 断言 / 调试符号 | 关部分优化之外的诊断路径按 Release 裁剪 | 保留，带调试符号与断言 |
+
+> 门控的具体编译宏、模块清单与裁剪点由 DEBUG 门控线在内核/组件源码落地；
+> 本节描述的是对外行为口径。`config/debug.config` 是 Debug 预设配置文件（`CONFIG_BUILD_DEBUG=y`），
+> 与 `res/scripts/test/qemu_smoke.sh --require-selftest` 配套使用（见 [tests.md](tests.md)）。
 
 `.ko` 作者最小示例：
 
@@ -310,10 +339,12 @@ KMOD_MANIFEST("vendor.demo.me", "1.0.0", KMOD_TIER_IMPL, KMOD_MF_BOOT|KMOD_MF_UN
 
 | 层 | 内容 |
 |---|---|
-| 宿主测试 `tests/kmod` | 加载器正/负向 + 2000 次随机 fuzz(ASAN)、拓扑 DAG/环/版本/命名、能力策略、syscall/座位、治理事务（见 `tests/kmod/`） |
-| 内核自检 | 启动期（**sti 之前单线程**）跑 `KMOD_SELFTEST` 共 14 个用例：引导拓扑/引用计数/依赖自动拉起/环拒绝/能力拒绝/init 失败回滚/随机座位热替换与失败回退/syscall 命名空间与覆写/卸载清理/调度策略座位/分配策略座位/**Tier0 共享服务（klib/sync 直接符号 + 契约 ops）**/**统一 DynModule 注入（LoadLibrary/GetProcAddress/依赖自动注入/eject）**/**跨 .ko ELF 符号解析（demo_xmod 直接调用 demo_hello 的 hello_fn）**；串口输出 `KMOD_SELFTEST PASS 14/14` |
-| QEMU 无头门禁 | `res/scripts/test/kmod_smoke.ps1`：启动 ISO + serial 日志，断言 PASS 行与无异常 |
-| 构建门禁 | `make -C kernel modules-check` + 内核构建零错误 + 宿主 suite 全绿 |
+| 宿主测试 `tests/kmod` | 加载器正/负向 + 2000 次随机 fuzz(ASAN)、拓扑 DAG/环/版本/命名、能力策略、syscall/座位、治理事务（见 `tests/kmod/`）；由 CTest 注册（`ctest --test-dir build`） |
+| SAF 宿主测试 `saf_test` | 扁平 v2 归档打包/解析往返、FNV-1a 哈希与开放寻址桶查找/碰撞探测、顺序遍历、平铺解包、重复名/非法名/坏头/坏桶/CRC 校验（196 checks）；新增 SAF 套件一律由 CTest 覆盖，CI `host-suites` 的 `ctest` 步骤自动跑（套件名与注册方式以 `tests/CMakeLists.txt` 为准） |
+| 内核自检（仅 Debug） | `KMOD_SELFTEST` 在 **Debug 构建**、`sti` 之前单线程跑完：引导拓扑/引用计数/依赖自动拉起/环拒绝/能力拒绝/init 失败回滚/随机座位热替换与失败回退/syscall 命名空间与覆写/卸载清理/调度策略座位/分配策略座位/Tier0 共享服务/统一 DynModule 注入/跨 .ko ELF 符号解析等；串口输出 `KMOD_SELFTEST PASS n/n`。**Release 构建不编入、不执行自检**（见 §13.1） |
+| QEMU 无头门禁（Release 冒烟） | Release ISO 用 `res/scripts/test/qemu_smoke.sh` 默认口径冒烟：等待 `desktop ready`（或 `--no-desktop` 等待 BOOT 模块就绪），拒绝 `STALL WATCHDOG`/`PANIC`/`Unhandled Exception`/`SYSTEM HALTED`；**不传 `--require-selftest`，不要求自检 PASS 行** |
+| QEMU 自检门禁（Debug） | Debug ISO 用 `qemu_smoke.sh --require-selftest`：除 Release 冒烟的致命模式检查外，额外断言 `KMOD_SELFTEST PASS n/n` 与自检通过计数；配置走 `config/debug.config`，独立 `build-debug` 目录 |
+| 构建门禁 | `modules-check`（`.ko` 段/重定位白名单）+ 内核构建零错误 + 宿主 CTest 套件全绿 |
 
 ## 15. 已知限制
 

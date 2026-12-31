@@ -48,9 +48,9 @@
 
 > 一句话速览：SkylineSystem 是个业余的 x86_64 SMP 系统，内核和用户态都走自有语义，
 > 自带 deadline 调度器、CPU 并行软件合成器 + 窗口管理器、4 级页表与 CoW、
-> ext4 与 lwIP 网络栈，以及一套私有契约的动态内核模块：Tier 0 固定，40 个组件
-> `.ko` 与 18 个 demo/扩展 `.ko` 打进一个 modules.saf，共用同一套拓扑 / 能力 /
-> 事务加载 / 热替换 / 注入模型。
+> ext4 与 lwIP 网络栈，以及一套私有契约的动态内核模块：Tier 0 固定，41 个组件
+> `.ko` 与 `ssfl_linux.ko` 默认打进 Release 的 modules.saf，18 个 demo/扩展 `.ko`
+> 仅 Debug 构建加入（合计 60 个），共用同一套拓扑 / 能力 / 事务加载 / 热替换 / 注入模型。
 > 编译用 `make cm`，运行见 §5。
 
 > [!CAUTION]
@@ -63,24 +63,25 @@
 ## 1. 两层内核架构：Tier 0 + 统一 DynModule
 
 旧文档里的 Tier 1（内建组件）与 Tier 2（外部 `.ko`）**已经合并成同一个
-模块类别 DynModule**；并且**内核镜像里不再有 .kbuiltin 内建组件**。40 个原
-组件壳各自编译成独立 `.ko`，与 18 个 demo/扩展 `.ko` 一起打进一个
-`modules.saf`，SkylineBoot 只加载这一个文件：
+模块类别 DynModule**；并且**内核镜像里不再有 .kbuiltin 内建组件**。41 个原
+组件壳与 `ssfl_linux.ko` 各自编译成独立 `.ko`；Debug 构建再与 18 个 demo/扩展
+`.ko` 一起打进一个 `modules.saf`（Release 为 42 个，Debug 为 60 个），SkylineBoot
+只加载这一个文件：
 
 | 层级 | 内容 | 镜像 | 说明 |
 |---|---|---|---|
 | **Tier 0** | 启动、GDT/IDT/中断、页表、上下文切换、调度器核心、syscall 入口、模块加载器/治理、能力注册表、klib、内存机制，以及**尚未迁出的** driver/FS/net/sched 共享实现库 | 固定 | 系统的可信基座（TCB），见 §1.1；未迁实现以 `kernel.component.v1` 导出，已迁实现随组件 `.ko` 走 `.out` 跨模块符号表 |
-| **DynModule（relocatable）** | 40 个原组件壳（平台/时间/SMP、调度/分配、设备/PCI、驱动、VFS/ext4/FAT/rootfs、lwIP、framebuffer、syscall 家族、user.init、dosvm）+ 18 个 demo/扩展 | 独立 `.ko`，全部在 **modules.saf** 里 | 同一套 manifest/`.in`/`.out`、拓扑、能力与生命周期；`KdllInject` 可按名/按路径像 DLL 一样注入 |
+| **DynModule（relocatable）** | 41 个原组件壳（平台/时间/SMP、调度/分配、设备/PCI、驱动、VFS/ext4/FAT/rootfs、lwIP、framebuffer、syscall 家族、user.init、dosvm）+ `ssfl_linux.ko`；Debug 另含 18 个 demo/扩展 | 独立 `.ko`，Release 42 个 / Debug 60 个，全部在 **modules.saf** 里 | 同一套 manifest/`.in`/`.out`、拓扑、能力与生命周期；`KdllInject` 可按名/按路径像 DLL 一样注入 |
 | **resident 核心节点** | `kernel.mem.pmm/vmm/heap`、`kernel.arch.syscall` | 无代码镜像 | 只是模块表里的核心服务节点，供模块显式注入/解析（dosvm init 即示例） |
 
 分工：边界统一（syscall / 加载器 / 治理），实现放开（组件私有契约），回滚可控
 （事务化加载与热替换），注入统一（`kernel.dynlink.v1`），分发统一（一个 SAF）。
 
-- **40 个组件**：源码位于 `kernel/modules/`，用
+- **41 个组件**（加 `ssfl_linux.ko` 共 42 个）：源码位于 `kernel/modules/`，用
   `-DKMOD_COMPONENT_AS_KO=1` 编译成 `kernel/bin-x86_64/components/**/*.ko`；
-- **18 个 demo/扩展**：源码位于 `kernel/modules/loadable/`；
-- 58 个 `.ko` 由 `tools/bin/make_modules_saf` 打进
-  `kernel/bin-x86_64/modules.saf`；
+- **18 个 demo/扩展**：源码位于 `kernel/modules/loadable/`，仅 `CONFIG_BUILD_DEBUG=y` 时编译并打包；
+- Release 的 42 个 `.ko`（Debug 为 60 个）由 `tools/bin/make_modules_saf` 以 SAF v2
+  打进 `kernel/bin-x86_64/modules.saf`；
 - **实现文件迁入 .ko**：AHCI/NVMe/xHCI+USB/PS2 键鼠/e1000+lwIP 胶水/SkyExt4 原创实现/
   syscall.{file,proc,time,mem,random,dev,info}、display.fb、dev.core、block.core、
   SkyFAT 原创实现、lwIP 协议栈、挂载点表、PCI 名称表、file-cache core、fd 操作、
@@ -96,7 +97,7 @@
 - ET_REL 加载器：只接受白名单重定位集（`R_X86_64_64/PC32/PLT32/32/32S`），
   对段边界/对齐/manifest/字符串/导入槽做严格校验，未知类型整体拒绝。
 - **单一 SAF 分发**：SkylineBoot 在 `/boot/skyboot.cfg` 里只声明 `/boot/modules.saf`；内核
-  `KmodSafIngest` 解析 SAF 并把其中 58 个 `.ko` 登记进镜像池。`kernel.*`
+  `KmodSafIngest` 解析 SAF 并把其中 42 个（Debug 为 60 个）`.ko` 登记进镜像池。`kernel.*`
   组件标记 **trusted**：允许保留名、能力按清单授予、注册固定 syscall 槽、
   导出地址可指向 kernel 镜像（`KMOD_EXF_EXTERNAL`）；`vendor.*` 仍走 STRICT。
 - 统一拓扑图：Kahn 排序 + 依赖环检测，启动时按 provider 先序初始化；
@@ -123,7 +124,7 @@
   contract/ABI/结构尺寸强校验；另有 **197 项 `kernel.component.v1`**
   导出供组件 `.ko` 解析 driver/FS/net/sched 实现符号。当前内核共 260 项导出。
 
-### 1.2 组件化范围（40 个组件 `.ko`）
+### 1.2 组件化范围（41 个组件 `.ko` + `ssfl_linux.ko`）
 
 | 类别 | 组件 |
 |---|---|
@@ -151,17 +152,17 @@
          → SIMD → SMEP/SMAP → syscall_init（固定入口/治理哨兵）→ KmodInit
          ↓
 [SAF] KmodBootIngest：SkylineBoot 的 /boot/modules.saf
-         → KmodSafIngest 解析 58 个 .ko（40 kernel.* trusted + 18 vendor.*）
-         → KmodBootLoad 加载 43 个 BOOT 模块
+         → KmodSafIngest 解析 42 个 .ko（Release；Debug 为 60 个，含 18 个 vendor.demo）
+         → KmodBootLoad 加载 BOOT 模块（Debug 含全部 demo/回归模块）
          （ACPI→APIC→PIT/HPET/RTC→SMP→sched→PCI→驱动→VFS/ext4→rootfs
           →fb→sched.install→syscall 家族→net/display/user.init→dosvm）
          ↓
-sti 前单线程 KMOD_SELFTEST（14 个用例，含加载/回滚/热替换/座位/共享服务/动态注入）
+sti 前单线程 KMOD_SELFTEST（仅 Debug 构建；Release 不编入/不执行）
          ↓
 sti + SCHED_VEC IPI → 调度器接管 → 桌面/lwIP
 ```
 
-串口实测片段：
+串口实测片段（历史快照；`.ko` 数量、体积与导出数随版本变化，`KMOD_SELFTEST` 行仅 Debug 构建出现）：
 
 ```text
 [kdll] dynlink ready: one module class, 4 resident core service(s)
@@ -169,7 +170,7 @@ sti + SCHED_VEC IPI → 调度器接管 → 桌面/lwIP
 [kmod] boot load: 43 requested, 43 ready, 0 failed
 [dosvm] dynlink: inject kernel.mem.pmm rc=0, kernel.arch.acpi rc=0 (pins=1/1)
 [kmod] kernel exports: 250 symbol(s) published
-KMOD_SELFTEST PASS 14/14
+KMOD_SELFTEST PASS 14/14   # 仅 Debug
 [user.init] desktop PROCESS: 7
 ```
 
@@ -189,7 +190,7 @@ SkylineSystem/
 │   │   └── main.cpp
 │   ├── modules/                # 全部组件源码（全模块化重构后）
 │   │   ├── common/             #   acpi / drivers / fs / net / partition / smbios 实现
-│   │   ├── x86_64/             #   components/（40 个组件壳，按 13 类分子目录 -> .ko）、
+│   │   ├── x86_64/             #   components/（41 个组件壳 + ssfl_linux.ko，按 13 类分子目录 -> .ko）、
 │   │   │                       #   dev / drivers / lapic / ioapic / pit / rtc / smp / syscall
 │   │   ├── aarch64/            #   其它架构的组件实现占位（构建参数存在，尚未启用）
 │   │   ├── mcr/                #   MCR（module compile rules）：*.sources 实现->.ko 清单
@@ -383,8 +384,8 @@ sky.set_window_style{
 
 ## 4. 可加载 DynModule（relocatable `.ko`）演示
 
-全部 **58 个 `.ko`**（40 个组件 + 18 个 demo/扩展）打进一个
-`kernel/bin-x86_64/modules.saf`，ISO 只带 `boot():/boot/modules.saf`：
+全部 Release **42 个 `.ko`**（41 个组件 + `ssfl_linux.ko`；Debug 额外含 18 个 demo/扩展，
+合计 60 个）打进一个 `kernel/bin-x86_64/modules.saf`，ISO 只带 `boot():/boot/modules.saf`：
 
 
 | 模块族 | 演示内容 |
@@ -422,9 +423,9 @@ KMOD_MANIFEST("vendor.demo.me", "1.0.0", KMOD_TIER_DYN,
               my_init, my_exit);
 ```
 
-构建：`make -C kernel modules`（18 demo + 40 组件 .ko）；
-`make -C kernel modules-saf`（打包 58 个模块到 modules.saf）；
-契约/重定位自检：`make -C kernel modules-check`（58/58）。
+构建：`cmake --build build --target kernel`（Release 打包 42 个 `.ko`；Debug 另编译并打包 18 个 demo，共 60 个）；
+`cmake --build build --target modules-saf`（调用 `make_modules_saf` 以 SAF v2 打包）；
+契约/重定位自检：`cmake --build build --target modules-check`（Release 42/42，Debug 60/60）。
 统一 DynModule 模型、注入 API 与兼容性见
 [docs/kernel-dynlink.md](./kernel-dynlink.md)；ABI、加载器、拓扑、治理、热替换、
 座位与共享服务的完整设计见 [docs/kernel-modules.md](./kernel-modules.md)；
@@ -460,15 +461,15 @@ make cm
 make SkylineSystem-x86_64.iso -j4
 
 # 只构建/检查 .ko
-make -C kernel modules-check          # 58/58 [OK]
+cmake --build build --target modules-check   # Release 42/42 [OK]（Debug 60/60）
 ```
 
 产物：
 
 - `SkylineSystem-x86_64.iso` — BIOS + UEFI 可引导 ISO（内核 + `.ko` + `programs.saf`）
 - `SkylineSystem-x86_64.hdd` — 可选 HDD 镜像：`make all-hdd`
-- `kernel/bin-x86_64/modules.saf` — 58 个 DynModule（40 组件 + 18 demo）
-- `kernel/bin-x86_64/components/**/*.ko` — 40 个组件 .ko 的中间产物
+- `kernel/bin-x86_64/modules.saf` — Release 42 个 DynModule（41 组件 + `ssfl_linux.ko`；Debug 60 个含 18 demo）
+- `kernel/bin-x86_64/components/**/*.ko` — 41 个组件 .ko 的中间产物
 - `disk.img` — 用户程序 ext4 镜像（desktop 等）；已存在时 `make cm` 不会重建，
   需要全新文件系统请手动删除。
 
@@ -543,10 +544,11 @@ sh res/scripts/test/qemu_smoke.sh --wait 90 --disk disk.img
 ```
 
 它启动 QEMU（`-display none -serial file:`），等到 `desktop ready`（或
-`--no-desktop` 时等到 43 个 BOOT 模块就绪）就提前结束，然后逐项校验：
-`VMM: huge-page split self-test: PASS`、`KMOD_SELFTEST PASS 14/14`、
-`boot load: 43/43`、`kernel exports: 249..252`、桌面就绪，并拒绝 `STALL WATCHDOG` /
-`PANIC` / `Unhandled Exception` / `SYSTEM HALTED`。PASS 时退出 0。
+`--no-desktop` 时等到 BOOT 模块就绪）就提前结束。**Release 默认口径**（不传
+`--require-selftest`）只校验 BOOT 模块就绪、`kernel exports` 计数与桌面就绪，并拒绝
+`STALL WATCHDOG` / `PANIC` / `Unhandled Exception` / `SYSTEM HALTED`；
+`KMOD_SELFTEST` / VMM 自检 PASS 行只在 **Debug** 门禁（`--require-selftest`）下断言。
+PASS 时退出 0。Release 下自检与 demo/扩展模块按 `CONFIG_BUILD_DEBUG` 门控不编入启动事务。
 
 鼠标/多核合成门禁（同样跨平台，HMP 注入相对移动并做帧差）：
 
@@ -577,8 +579,9 @@ pwsh -File res/scripts/test/kmod_smoke.ps1 `
      -Root C:\ZSY\SkylineSystem -WaitSeconds 200 -MinBuiltins 30
 ```
 
-期望：`KMOD SMOKE: PASS`，串口包含 `KMOD_SELFTEST PASS 14/14`、
-`[kmod] saf: 58 .ko accepted`、`[kmod] boot load: 43 requested, 43 ready, 0 failed`、
+期望（该 PS 门禁面向 Debug 构建，断言自检行）：`KMOD SMOKE: PASS`，串口包含
+`KMOD_SELFTEST PASS 14/14`、`[kmod] saf: 58 .ko accepted`、
+`[kmod] boot load: 43 requested, 43 ready, 0 failed`、
 `[kmod] kernel exports: 249..252 symbol(s)`、桌面 `PROCESS: 7`，且无异常/STALL。
 另外检查 `[kdll] dynlink ready` 与 `[dosvm] dynlink: inject ... rc=0` 两行，
 它们证明统一模块类别与 DLL 式注入真的在跑。
@@ -605,10 +608,13 @@ X11 / Wayland 协议栈冒烟（无头 ISO + 镜像，断言两套栈服务端/�
 pwsh -File res/scripts/test/linux_gui_protocol_smoke.ps1 -Root C:\ZSY\SkylineSystem
 ```
 
-GitHub Actions 的 `.github/workflows/ci.yml` 已接入宿主套件、kmod/ASAN、stdc、静态分析与金样门禁，
-以及一次完整的干净构建（`make kernel` → lib/programs/disk.img → ISO）和
-[qemu_smoke.sh](https://github.com/Yo-yo-ooo/SkylineSystem/blob/main/res/scripts/test/qemu_smoke.sh) 启动冒烟：后者会实际引导 ISO，
-校验 14/14 自检、43/43 模块、大页拆分自检与桌面就绪，并拒绝 STALL/PANIC。
+GitHub Actions 的 `.github/workflows/ci.yml` 已接入宿主套件（CTest 统一覆盖，含 SAF
+`saf_test`）、kmod/ASAN、stdc、静态分析与金样门禁，以及一次完整的干净构建
+（`cmake kernel` → lib/programs/disk.img → ISO）和
+[qemu_smoke.sh](https://github.com/Yo-yo-ooo/SkylineSystem/blob/main/res/scripts/test/qemu_smoke.sh)
+启动冒烟：Release job 引导 ISO 校验模块就绪与桌面就绪、拒绝 STALL/PANIC，不要求自检 PASS；
+另有独立 `kernel-build-debug` job 用 `config/debug.config` + `build-debug` 构建，
+经 `--require-selftest` 断言 `KMOD_SELFTEST PASS n/n`。
 
 ### 6.3 构建门禁速查
 

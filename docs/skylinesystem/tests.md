@@ -21,9 +21,26 @@ cd tests && bash ci.sh          # Ubuntu 24.04, g++ ≥ 13
 | `sched` | sched.cpp 账本公式逐行复刻模型，外加 Linux EEVDF 参考对照 | 公式复刻模型 |
 | `memops` | ablib x86mem 四个 tier：小尺寸穷举、重叠、越界哨兵、跨 NT 阈值大块 | 真实源码 |
 | `memops-bench` | 与 libc 及各 tier 对照的 GB/s 吞吐（见 [tests-memops.md](./tests-memops.md)） | 真实源码 |
+| `saf_test` | SAF v2 扁平归档打包/解析往返、哈希查找与碰撞探测、顺序遍历、平铺解包、重复名/非法名/坏头/坏桶/CRC 校验（196 checks）；套件名与用例注册以 `tests/CMakeLists.txt` 为准 | 真实源码 |
+
+所有上表套件都在 `tests/CMakeLists.txt` 经 CTest 注册，`ctest --test-dir build`
+统一跑；新增宿主套件（含 SAF 侧）必须注册为 CTest 用例，不单独挂手写脚本门禁。
 
 `tests/stdcpp/` 不在这个体系里。它是 STL 的独立验收工程，入口是 `cd tests/stdcpp && make`，
 不参与本目录的 `all`、`ci.sh` 和 GitHub Actions 门禁，原因见 [tests-stdcpp.md](./tests-stdcpp.md)。
+
+## 内核侧门禁：Release 冒烟与 Debug 自检
+
+宿主 CTest 之外，内核镜像在 QEMU 里分两类门禁（脚本与配置口径见
+[build-cmake-menuconfig.md](./build-cmake-menuconfig.md)）：
+
+| 门禁 | 构建 | 命令要点 | 断言 |
+|---|---|---|---|
+| Release 冒烟 | 默认 `build/`（`CONFIG_BUILD_DEBUG=n`） | `sh res/scripts/test/qemu_smoke.sh --wait 420 --disk disk.img` | 等 `desktop ready`；拒绝 `STALL WATCHDOG`/`PANIC`/`Unhandled Exception`/`SYSTEM HALTED`；**不传 `--require-selftest`，不要求自检 PASS 行** |
+| Debug 自检 | `build-debug/` + `config/debug.config`（`CONFIG_BUILD_DEBUG=y`） | `sh res/scripts/test/qemu_smoke.sh --require-selftest --wait 420 --disk disk.img` | Release 冒烟全部检查项 + 额外断言 `KMOD_SELFTEST PASS n/n`、`VMM: huge-page split self-test: PASS`、`VMM: 1GB split self-test: PASS` |
+
+> Release 下 demo/扩展 `.ko` 与内核自检不编入启动事务、不执行；Debug 下完整保留
+> （60 个 `.ko`，含 18 个 demo 模块与自检，`.ko` 保留 DWARF 调试段）。
 
 ## 随机种子
 
