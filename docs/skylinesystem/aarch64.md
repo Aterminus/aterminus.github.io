@@ -83,6 +83,23 @@ EL:1
   高半单 `PT_LOAD` VMA `0xffffffff80000000`、Paddr=`0x40200000`；`aarch64_high_entry`
   VMA `0xffffffff80001050` 映射到 PA `0x40201050`，与 2 MiB 块映射一致。
 
+### 2.1 启动安静模式白名单修复（2027-01-01）
+
+- **现象**：`WELCOME_AARCH64` 经 `kinfo()` 输出（定义在 `kernel/include/arch/pinc.h`），属
+  INFO 级行。启动安静模式（boot quiet，`g_log_boot_quiet=1`，见 `kernel/src/klib/kprintf.cpp`）
+  在安静期默认抑制 INFO 标签行，这条欢迎里程碑因此被过滤掉，串口里看不到。
+  `res/scripts/qemu-aarch64-smoke.sh` 的两条硬里程碑断言之一就是
+  `Welcome to the SkylineSystem in aarch64 architecture!`，行被丢弃后门禁 FAIL。
+- **修复**：f58733f6 在 `klog_keep_sub[]` 白名单加入子串
+  `"Welcome to the SkylineSystem"`。该子串同时覆盖 pinc.h 中四条架构欢迎行
+  （x86_64 / aarch64 / riscv64 / loongarch64）；白名单命中的行在安静期原样出现在串口，
+  其余 INFO 噪声（组件摘要、驱动逐项探测、周期遥测等）仍被抑制。
+- **修复后状态**：交叉编译 + QEMU virt（cortex-a72）冒烟通过。GitHub Actions 的
+  `SkylineSystem aarch64 bring-up` job（`.github/workflows/aarch64.yml`）依次跑
+  `res/scripts/build-aarch64.sh` 交叉编译与 `res/scripts/qemu-aarch64-smoke.sh 15`，
+  Welcome 行与 `KERNEL STARTED!` 两条里程碑断言均命中；失败时上传串口日志为 artifact。
+- 该修复只放行欢迎里程碑子串，不改变下文未完成项清单的真实状态。
+
 **尚未验证**
 
 - SMP 多核从核上线（`[smp] cpu N online`）、用户态 EL0 进入与系统调用分派实测、

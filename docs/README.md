@@ -3,17 +3,19 @@
 
 # SkylineSystem 文档
 
-这里是 66 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
+这里是 68 篇 [SkylineSystem](../README.md) 文档的入口：架构笔记、设计台账、实测报告和调试记录。每条结论都对着 `kernel/`、`boot/`、`tools/` 下的源码核过，不是照着 changelog 写的——注释里写着 `v3 FIX` 的地方，是真的坏过两次。
 
 **从这里开始读：**[文档地图](skylinesystem/README.md) ·
 [架构与启动流程](skylinesystem/architecture.md) ·
 [目标状态与验收台账](skylinesystem/goal-status.md)
 
+![Task View 悬停程序鸟瞰图](skylinesystem/taskview-02-hover.png)
+
 想读内核内部，按这个顺序比较顺：`architecture` → `kernel-components` → `kernel-modules` → `scheduler` → `memory`。全部文档都用中文写。
 
 安全机制、已知边界和漏洞上报流程单独放在 [安全状态与漏洞上报](SECURITY.md)。
 
-## 入门（4）
+## 入门（5）
 
 | 文档 | 内容 |
 |---|---|
@@ -23,7 +25,7 @@
 | [内核组件构建说明](skylinesystem/kernel-build.md) | 三条构建流水线：Tier 0 核心、40 个 component `.ko`、`modules.saf` 打包，以及新增组件的步骤。 |
 | [CMake 构建入口与 menuconfig](skylinesystem/build-cmake-menuconfig.md) | 顶层 CMake 聚合目标、配置文件查找优先级、menuconfig schema 项与生成头文件链路、自测门禁与已知边界。 |
 
-## 内核结构与模块（8）
+## 内核结构与模块（10）
 
 | 文档 | 内容 |
 |---|---|
@@ -38,12 +40,13 @@
 | [凭据（uid/gid）与文件权限](skylinesystem/uid-gid-vperm.md) | `kernel.cred.v1` 契约导入与回退、进程身份镜像、102..123 凭据调用规则、属主/属组/其他位 R/W/X 矩阵、chown 清 suid/sgid、与 vperm 的分工及已知边界。 |
 | [多用户与安全模型增强](skylinesystem/multiuser-security.md) | exec 的 setuid/setgid 生效与 securebits、用户库加盐 SHA-256 与登录锁定、SkyExt4/SkyFAT 属主与权限强制执行、`sky_cap` 能力模型、`sec_audit` 审计环、`sys_kill` 跨 uid 校验、SSFL 同步、桌面登录/账户页与验证记录。 |
 
-## 核心子系统（6）
+## 核心子系统（7）
 
 | 文档 | 内容 |
 |---|---|
 | [调度器：EEVDF 放置、进度反馈与定时器/唤醒延迟](skylinesystem/scheduler.md) | EEVDF 放置、AUTO/RIP/PMU 三种进度反馈、唤醒抢占、定时器与唤醒延迟、停滞计数器。 |
 | [内存子系统](skylinesystem/memory.md) | 四级分页与大页、CoW、SLUB 堆、per-CPU 缓存、批量 TLB shootdown 与 W^X。 |
+| [自旋锁诊断](skylinesystem/lock-diagnostics.md) | trylock 成功路径持锁记录补齐、解锁时刻长持锁告警（约 100 ms、最多 6 条）、停滞转储的 AB-BA 锁序环标注；纯观测诊断，不改变锁语义。 |
 | [内存占用优化（64 MiB）](skylinesystem/memory-optimization.md) | 把系统压进 64 MiB 的逐项记录：字体 30 MiB、页缓存、堆与栈的取舍。 |
 | [SMP：多核启动与 per-CPU 状态](skylinesystem/smp.md) | AP 拉起、per-CPU 数据段与 GS 基址、XSave，以及 SMAP/SMEP 如何打开。 |
 | [系统调用 ABI（不是 POSIX）](skylinesystem/syscall.md) | 槽位布局、固定 0..31 契约、生态切换槽 33 与权限管理槽 34，以及这套非 POSIX ABI 的返回值规则。 |
@@ -81,10 +84,11 @@
 | [Linux 图形程序桌面窗口（skygui）](skylinesystem/skygui-linux-apps.md) | eco=1 Linux 程序经调用号 335 与原生桥槽 403 把 ARGB8888 内容挂进桌面 WM：协议、事件环、演示程序打包与冒烟门禁。 |
 | [X11 / Wayland 协议兼容层](skylinesystem/x11-wayland.md) | 标准 AF_UNIX 套接字上的真实 X11 Core / Wayland wire 子集：服务端经 335 建窗合成，槽 402 tool_id 2..5 拉起两套栈，SCM_RIGHTS 共享 memfd 与已知边界。 |
 
-## 稳定性与调试（7）
+## 稳定性与调试（8）
 
 | 文档 | 内容 |
 |---|---|
+| [启动与性能：2026-12 提速轮次](skylinesystem/boot-speed-2026-12.md) | 启动耗时 24.8 s→约 2.3 s（中位 desktop_ready 2.266 s / total 2.288 s，guest 745–880 ms）、启动安静模式 `g_log_boot_quiet` 与 `klog_keep_sub` 白名单（含 Welcome 与门禁行）、串口日志 108 行/5.7 KB、ELF 只读镜像缓存、aarch64 CI 白名单修复与同轮改动导航。 |
 | [稳定性与性能实测](skylinesystem/stability-report.md) | 30 分钟长跑与压力测试的实测数据、产生方式，以及这些数字不能证明什么。 |
 | [稳定性报告复核](skylinesystem/stability-audit.md) | 逐条复核稳定性报告：哪些结论站得住，哪些要重测。 |
 | [目标与验收台账](skylinesystem/goal-status.md) | 目标台账：三段式目标、生产清单与六项遗留债务。 |

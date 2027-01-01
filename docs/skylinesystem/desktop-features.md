@@ -1025,7 +1025,9 @@ Installer 新增两份脚本：`theme_macos.lua` 在壁纸上画 0x141B33→0x4A
 `sky.set_desktop_policy{shell="windows"}`。`themes.index` 把两项追加在原有三项之后
 （前 3 项下标不变，旧门禁的 Home/Down/Enter 选择 Mint 仍然有效）；`files.index` 也把
 两项追加在末尾（第 2 项仍是 Aurora 主题）。`desktop.lua` 顶部写明策略用法，并显式调用
-`sky.set_desktop_policy("windows")`，所以默认桌面仍保持原来的 Windows 外观。
+`sky.set_desktop_policy{ shell = "windows", bar_position = "bottom" }`：Windows 形态在脚本层
+明确钉在底部任务栏，不依赖预设默认值；用户手动拖拽栏位得到的 `bar_pos` 持久化覆盖层在脚本
+执行结束后回写，属于刻意保留的行为。
 没写策略调用的旧主题（Aurora/Ember/Mint）重载时会因 `SkyPolicyReset()` 自动回到
 Windows 形态——这一点也被门禁的"切回 Mint"步骤覆盖。
 
@@ -1258,7 +1260,7 @@ Notepad 以前只能显示一屏文本，向下翻页要靠移动光标把内容
   - 交互：点击卡片恢复最小化窗口、置顶并聚焦，然后关闭鸟瞰图；点击卡片右上关闭按钮走现有 `wm_client_close` / Console 关闭路径且鸟瞰图保持打开并重排；Esc / 点击遮罩空白 / 再点任务栏按钮 / 再次快捷键均可关闭；悬停卡片白边、当前焦点卡片 accent 描边。
   - 输入隔离：打开期间焦点钉在 WM reader slot，底层客户端鼠标与 `linuxgui_keyboard` 转发门控，鼠标事件全部分流到鸟瞰图；关闭时丢弃模态期间堆积按键。主题重载时连同鸟瞰图关闭（`reason=policy`）。
   - 动态更新：每帧轮询窗口数量与 pid 序列，集合变化才重绘并输出 `[taskview] layout n=<count>`。
-- 串口标记：`[taskview] open n=<count>`、`[taskview] close reason=<esc|toggle|focus|outside|policy>`、`[taskview] focus title=<标题>`、`[taskview] close_window title=<标题>`、`[taskview] layout n=<count>`。
+- 串口标记：`[taskview] open reason=<hover|click|toggle> n=<count>`、`[taskview] close reason=<leave|click|toggle|esc|outside|focus|policy>`、`[taskview] pin reason=click`、`[taskview] focus title=<标题>`、`[taskview] close_window title=<标题>`、`[taskview] layout n=<count>`。
 
 ### 18.4 自动化验收脚本
 
@@ -1266,3 +1268,51 @@ Notepad 以前只能显示一屏文本，向下翻页要靠移动光标把内容
 - 主要参数：`-Root/-Qemu/-Iso/-DiskImage/-OutDir/-WaitSeconds/-ActionWaitSeconds/-MonitorPort/-SnapshotFormat/-ReadOnlyDisk/-DryRun/-AllowPending/-RequireMarkers/-TaskViewKey`（默认 `ctrl-alt-tab`）/`-BarToggleKey`/`-MarkerOverrides`。默认把原盘复制到 `work\disk_copy.img` 再挂载，`-ReadOnlyDisk` 使用 `readonly=on` + `-snapshot`，全程不格式化原盘；缺盘时退出码 3（SKIP）。
 - 默认断言标记即 18.1–18.3 列出的 `[appicon]`、`[shell]`、`[taskview]` 串口行；脚本会交叉校验 `word` 是 `title` 的首个空白分词，并以首帧 PPM 头探测分辨率。PS2 鼠标为相对位移，点击/拖拽命中为按帧缓冲比例估算的坐标，真实断言以串口标记为准、PPM 截图为视觉证据。
 - 构建与测试结果：`cmake --build build --target programs` 生成全部程序与 `programs.saf`；`ctest` 22/22 通过（含 `sky_app_label_test` 与 `test_shell_drag`）。
+
+### 18.5 Task View 悬停临时态与点击固定态（2027-01-01）
+
+7335f9ac 给鸟瞰图补了鼠标 hover 开合与点击固定（pin）两条路径，开合状态由 `g_tvOpen` +
+`g_tvPinned` 两个布尔位表达（`programs/desktop/main.cpp`）：
+
+- **hover 临时态（未固定）**：无更高优先级模态（对话框 / 开始菜单）时，指针进入任务栏
+  Task View 按钮命中区，主循环每轮检查到鸟瞰图未打开即 `tv_open("hover")`，此时
+  `g_tvPinned=false`；指针离开按钮、且不在任何卡片或卡片关闭按钮命中区上时，自动
+  `tv_close("leave")`。
+- **点击固定态**：点击任务栏按钮走独立的 `tv_button_click()`，与快捷键 `tv_toggle()` 分开：
+  - 鸟瞰图未打开 → `tv_open("click")` 并置为固定；
+  - hover 临时态（未固定）→ 直接转固定，打 `[taskview] pin reason=click`，不重复 open；
+  - 已固定 → `tv_close("click")` 关闭。
+  固定态下指针移开按钮 / 卡片不会触发 leave 自动收起。
+- **快捷键** Ctrl+Alt+Tab 仍走 `tv_toggle()`：打开即固定（`tv_open("toggle")` + pinned），
+  再按关闭（`tv_close("toggle")`）。
+- 卡片 hover 高亮路由到本轮 hover 检查块内（旧实现错嵌在对话框块内，对话框未开时不会执行）；
+  其余关闭路径语义不变：Esc `esc`、点击遮罩外部 `outside`、聚焦到其它窗口 `focus`、
+  主题重载 `policy`。
+
+串口 `reason` 取值以 `main.cpp` 实际打点为准：
+
+| 报文 | reason 取值 | 触发路径 |
+|---|---|---|
+| `[taskview] open reason=<r> n=<count>` | `hover` / `click` / `toggle` | 悬停按钮临时打开 / 点击按钮直接打开 / 快捷键打开 |
+| `[taskview] pin reason=click` | `click` | hover 临时态点击按钮转固定 |
+| `[taskview] close reason=<r>` | `leave` / `click` / `toggle` / `esc` / `outside` / `focus` / `policy` | 移开收起 / 固定态点击关闭 / 快捷键关闭 / Esc / 点遮罩外部 / 聚焦失焦 / 主题重载 |
+
+本地验证证据（未纳入 Git 跟踪的本地工具线，位于仓库 `build/verify_tv/`，不是仓库内已跟踪脚本）：
+`final_run/report.txt` 记录 20 项断言全部 PASS，序列为 hover → `open reason=hover n=6` →
+leave → `close reason=leave` → 点击 → `open reason=hover n=6` + `pin reason=click` →
+固定态移开不关闭 → 再次点击 → `close reason=click`（随后停在按钮上触发 hover 重开，移开后
+`close reason=leave`）；截图 `02_hover` / `03_leave` / `04_pin` / `05_pin_hold` / `06_close`
+对应各阶段。报告同时记录墙钟 desktop_ready=2.366s、guest perf=0.754s（≤5s 启动预算）。
+
+### 18.6 运行截图（Task View hover / leave / pin / close）
+
+以下截图来自上述 QEMU 实机验证（1024×768，按操作时序排列；图片位于本目录，相对路径引用）：
+
+| 阶段 | 截图 |
+|---|---|
+| 01 启动后：底部任务栏可见，右侧为 Task View 按钮 | ![启动后底部任务栏与 Task View 按钮](./taskview-01-boot.png) |
+| 02 悬停按钮：弹出 Task View 鸟瞰图，6 张窗口缩略图可见 | ![悬停 Task View 按钮弹出鸟瞰图](./taskview-02-hover.png) |
+| 03 移开按钮：鸟瞰图自动收起，恢复桌面 | ![移开后鸟瞰图消失恢复桌面](./taskview-03-leave.png) |
+| 04 点击按钮：hover 临时态转为固定态 | ![点击 Task View 按钮固定鸟瞰图](./taskview-04-pin.png) |
+| 05 固定后移开：鸟瞰图保持打开，不随鼠标离开收起 | ![固定后移开光标鸟瞰图仍保持](./taskview-05-pin-hold.png) |
+| 06 再次点击：关闭鸟瞰图，恢复桌面 | ![再次点击关闭鸟瞰图恢复桌面](./taskview-06-close.png) |

@@ -32,7 +32,7 @@ SkylineSystem 不追求 Linux/POSIX ABI 兼容。下表按编号顺序列出 0-1
 |---|---|---|
 | 33 | `SYSCALL_ECO` | `(op, arg)`：op 0 = 查询当前进程 `eco`；op 1 = 设置 `eco=arg`，目标行未注册返回 `-ENOSYS`；op 2 = 查询目标行是否已注册并就绪，返回 0 或 1；其余 op 或越界参数返回 `-EINVAL`。 |
 
-`eco` 是进程描述符里的行号，默认 0。`syscall_handler` 完成用户 RIP 检查后统一执行 `frame->rax = KmodEcoDispatch(current->eco, frame)`：第 0 行的固定槽和动态槽装治理哨兵，遇哨兵进 `KmodSyscallEntry(frame)`；第 1 行由 SSFL 通过 `KmodEcoRegisterTable` 注册 374 个 Linux 调用入口（完整 271/受限 44/简化 40，废弃 19 只返回 `-ENOSYS`）。`fork` 和 `sys_load` 创建的新进程继承父进程的 `eco`。切到非 0 行后 33 号按该行的语义解释（Linux 行是 `dup2`），没有切回 0 的入口。
+`eco` 是进程描述符里的行号，默认 0。`syscall_handler`（`kernel/src/arch/x86_64/schedule/syscall.cpp`）完成用户 RIP 检查后，先经内联函数 `thread_effective_eco(cur_proc, Schedule::this_thread())` 取生效行号：线程级 `eco_override` 覆盖优先，否则用所属进程的 `proc->eco`；再统一执行 `frame->rax = KmodEcoDispatch(eco, frame)`：第 0 行的固定槽和动态槽装治理哨兵，遇哨兵进 `KmodSyscallEntry(frame)`；第 1 行由 SSFL 通过 `KmodEcoRegisterTable` 注册 374 个 Linux 调用入口（完整 271/受限 44/简化 40，废弃 19 只返回 `-ENOSYS`）。`fork` 复制父进程 `eco`；`sys_load` 创建的新进程继承调用者的**生效 eco**（`thread_effective_eco` 取值，见 [ssfl-linux.md](ssfl-linux.md) 原生启动槽一节），子进程 vperm 子掩码也按生效 eco 取交集。切到非 0 行后 33 号按该行的语义解释（Linux 行是 `dup2`），没有切回 0 的入口。
 
 ### 调试：虚拟权限管理（34）
 
@@ -135,4 +135,4 @@ f|<name>\n     普通文件
 - 故意薄。没有信号投递（`syscall/signal.cpp` 是桩），没有完整 socket 家族，没有 futex。那些策略在用户态。
 - 机制最小：线程、内存映射、文件、sysinfo。窗口系统、合成器、shell 全在用户态拼。
 - 编号区间保持稳定。0..31 固定契约已满；槽 32 是 Tier0 调试入口，槽 33 是 `SYSCALL_ECO`，槽 34 是 `SYSCALL_VPERM`，35..63 保留给后续原生扩展，所以新调用不能插进已有编号——重编过的用户 ELF 会调到错误的入口。eco=1 Linux 行的编号（102 起）走 SSFL 整行注册，不在原生 0..63 区间内。
-- 分发只有一条路径：`syscall_handler` 查二维全局表 `g_eco_syscall_table[eco][nr]`，行号来自 `proc_t::eco`。`eco=0` 原生行靠治理哨兵接回 `KmodSyscallEntry`，非 0 行由模块整行注册并在模块 epoch 内调用表项。
+- 分发只有一条路径：`syscall_handler` 查二维全局表 `g_eco_syscall_table[eco][nr]`，行号来自 `thread_effective_eco`——线程级 `eco_override` 覆盖优先，否则用 `proc_t::eco`。`eco=0` 原生行靠治理哨兵接回 `KmodSyscallEntry`，非 0 行由模块整行注册并在模块 epoch 内调用表项。

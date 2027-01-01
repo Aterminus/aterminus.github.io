@@ -7,7 +7,7 @@
 
 - **A** — 图标标签：未注册程序在任务栏 / Dock 胶囊槽位上显示 `short_label(title)`：先套用既有 `first_word` 规则（整标题别名、路径剥离、分隔符 + camelCase 切分、品牌前缀剥离），再取首词的前 3 个 ASCII 字母数字字符（保留大小写）；≤3 字符原样保留；非 ASCII / 无效字符回退为 `?`。覆盖范围：Notepad、Settings、Explorer、Console、X11、Wayland。示例：Notepad→Not，Settings→Set，Explorer→Exp，Installer→Ins，`Installer / Setup`→Set，DOS→DOS，GCC Toolchain→GCC，X11 client→X11，Wayland - wayland_demo→Way，Linux GUI Demo→Lin，Skyline Console→Con。
 - **B** — 任务栏 / 底栏胶囊：鼠标拖拽排序，栏位可上下移动，普通点击不会误触，拖拽顺序持久化，兼容主题。
-- **C** — Win11 风格任务视图（Task View）：任务栏按钮 + 快捷键打开，缩略图网格带标题 / 关闭按钮 / 焦点，Esc 或按钮点击关闭，窗口增删时网格刷新。
+- **C** — Win11 风格任务视图（Task View）：任务栏按钮 + 快捷键打开，缩略图网格带标题 / 关闭按钮 / 焦点，Esc 或按钮点击关闭，窗口增删时网格刷新。产品侧另已支持悬停按钮临时打开、移开收起、点击固定（pin），但本门禁脚本的流程与断言未随该交互改动。
 
 ## 运行
 
@@ -78,7 +78,7 @@ powershell -File res/scripts/test/desktop_shell_rework_smoke.ps1 -DryRun
 
 若落地实现的报文略有不同，可通过 `-MarkerOverrides` 按名称整体覆盖对应正则；脚本还会交叉校验 `word` 等于 `sky_app_label::short_label(title)`（首词截断到前 3 个 ASCII 字母数字字符，保留大小写）。
 
-`[taskview]` 各报文（`open n=`、`focus title=`、`close_window title=`、`close reason=`）与当前桌面构建一致。`[appicon]` 与 `[shell]`（`drag begin`、`reorder`、`bar_pos ... saved`）报文遵循约定；若宿主接线落地了不同的标签或字段布局，通过 `-MarkerOverrides` 调整匹配正则。
+`[taskview]` 默认正则覆盖 `open n=`、`focus title=`、`close_window title=`、`close reason=`。当前桌面构建的 open 报文实际为 `[taskview] open reason=<hover|click|toggle> n=<n>`，另有一条 `[taskview] pin reason=click`；默认 `taskview_open` 正则未含 `reason=` 段，需要按新报文匹配时通过 `-MarkerOverrides` 整体覆盖对应正则。`[appicon]` 与 `[shell]`（`drag begin`、`reorder`、`bar_pos ... saved`）报文遵循约定；若宿主接线落地了不同的标签或字段布局，通过 `-MarkerOverrides` 调整匹配正则。
 
 ## 坐标基准
 

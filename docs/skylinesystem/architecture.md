@@ -107,20 +107,24 @@ PrintFSERIAL=1 → sys_sysinfo_init() → sti
 2. 引导栈比老那串写死的调用链更深，因为组件图加上日志本身就深。`start.S` 在 `.bss` 里显式开了 64 KiB 的 `__boot_stack`，不再信引导器留下的栈。
 3. 初始化线程入队之前必须先 `cli`。要是中断驱动的调度在它刚入队就选中了它，RIP 会落在一份没填完的上下文上，机器当场就死。
 
-### 启动里程碑耗时（改前/改后证据）
+### 启动里程碑耗时（SAF v2 扁平化轮次，历史基线）
+
+下表为 SAF v2 扁平化轮次的改前/改后对照，**不是当前最新结论**；最新一轮实测见
+下文「提速轮次最新实测（7335f9ac / f58733f6）」小节与
+[boot-speed-2026-12.md](boot-speed-2026-12.md)。
 
 下表串口里程碑以 HEAD `0f358c25` 为改前基线，改后为扁平 SAF v2 哈希索引 + 模块加载
 优化落地后的 Release 构建（`CONFIG_BUILD_DEBUG=n`）。测量口径：QEMU
 `-machine q35 -cpu max` 默认 TCG 软件模拟，带 `disk.img`，串口里程碑时间戳；改前/改后各
 3 次冷启动，表中为范围。
 
-| 里程碑 | 改前（HEAD 0f358c25，v1 树形 + 60 `.ko`） | 改后（扁平 v2 哈希索引 + 42 `.ko` + 加载优化） |
+| 里程碑 | 改前（HEAD 0f358c25，v1 树形 + 60 `.ko`） | 上一轮改后（扁平 v2 哈希索引 + 42 `.ko` + 加载优化） |
 |---|---|---|
 | `arch_init` | 0.80–0.82 s | 0.46–0.54 s |
 | `kmod_init`（`KmodInit` 起点） | 0.87–0.89 s | 0.51–0.60 s |
 | `saf_ingest`（`KmodSafIngest` 解析入池） | 1.17–1.21 s | 0.56–0.66 s（中位 0.61 s） |
 | `kmod_boot_done`（BOOT 模块加载完成） | 4.69–4.86 s（中位 4.78 s） | 3.58–3.91 s（中位 3.73 s） |
-| `desktop_ready` | 25.7–31.0 s（旧测） | 23.1–26.3 s |
+| `desktop_ready` | 25.7–31.0 s（旧测） | 23.1–26.3 s（上一轮口径，非最新） |
 
 > 体积口径：`modules.saf` 从 8,674,008 B / 60 `.ko` 降至 1,548,536 B / 42 `.ko`；
 > 串口日志从 975–978 行 / 72.5–72.8 KB 降至 508–509 行 / 36.6–36.9 KB。`desktop_ready`
@@ -128,6 +132,19 @@ PrintFSERIAL=1 → sys_sysinfo_init() → sti
 > `kmod_boot_done` 中位约 -22%。
 > 详细 SAF 布局与证据见 [saf-format.md](saf-format.md)；DEBUG 门控对自检/demo 的裁剪
 > 影响启动路径，见 [kernel-modules.md](kernel-modules.md)。
+
+### 提速轮次最新实测（7335f9ac / f58733f6）
+
+提交 `7335f9ac`（BIG CHANGE:SPEED）与 `f58733f6`（aarch64 Welcome 白名单修复）落地后，
+启动耗时从改前基线约 24.8 s 压到约 2.3 s。同一 QEMU TCG 口径下最近实测：宿主墙钟中位
+`desktop_ready` **2.266 s**、总时长中位 **2.288 s**，guest 内 `[perf] desktop ready`
+打点 **745–880 ms**，串口日志收缩到 **108 行 / 5.7 KB**，启动预算门禁 ≤5 s。
+
+提速来源为启动安静模式（`kernel/src/klib/kprintf.cpp` 的 `g_log_boot_quiet` 默认开启，
+白名单放行门禁/错误/致命行，INFO/DEBUG 与噪声行抑制）、只读 ELF 镜像缓存
+（`kernel/src/elf/elf_image.cpp`，`/mp/libsky.so` 与 `luajit.so` 不再重复读盘），以及配套的
+动态链接器可重入化与桌面 spawn 失败回滚。机制、源码路径与分轮历史基线见
+[boot-speed-2026-12.md](boot-speed-2026-12.md)。
 
 ## 4. 地址空间与安全
 

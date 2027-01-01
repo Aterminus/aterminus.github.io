@@ -99,14 +99,16 @@ SAF 是为便于快速解析而设计的只读归档格式，思路受 chocabloc
 * 内核侧 `KmodSafIngest()` 在 VFS reader 之外**独立再做一次边界、哈希桶与 CRC32 校验**，
   不依赖主机侧工具写盘正确性。
 
-### 归档体积与解析耗时证据
+### 归档体积与解析耗时证据（SAF v2 扁平化轮次，历史基线）
 
 下表为 HEAD `0f358c25` 基线（改前，v1 树形编码、含 18 个 demo/自检模块）与扁平 v2 哈希
-索引 + 模块加载优化落地后（改后，Release，`CONFIG_BUILD_DEBUG=n`）的实测对照。测量环境：
+索引 + 模块加载优化落地后（上一轮，Release，`CONFIG_BUILD_DEBUG=n`）的实测对照。**表中
+`desktop_ready` 与串口日志量是上一轮口径，不是当前最新结论**；提速轮次最新实测见
+[boot-speed-2026-12.md](boot-speed-2026-12.md)。测量环境：
 Windows 11 宿主机 WSL2 Ubuntu 24.04，QEMU `-machine q35 -cpu max` 默认 TCG 软件模拟，
 带 `disk.img`，串口里程碑时间戳；改前/改后各取 3 次冷启动，下表为 3 次范围。
 
-| 指标 | 改前（HEAD 0f358c25，v1 口径） | 改后（扁平 v2 哈希索引 + 加载优化，Release） |
+| 指标 | 改前（HEAD 0f358c25，v1 口径） | 上一轮改后（扁平 v2 哈希索引 + 加载优化，Release） |
 |---|---|---|
 | `modules.saf` 体积 | 8,674,008 B | 1,548,536 B（-82.1%） |
 | `.ko` 数量 | 60（BOOT 加载 45 个） | 42（41 组件 + `ssfl_linux.ko`，全部 BOOT 加载；18 个 demo/注入/回归模块仅 Debug 构建，Debug 为 60 个） |
@@ -114,8 +116,8 @@ Windows 11 宿主机 WSL2 Ubuntu 24.04，QEMU `-machine q35 -cpu max` 默认 TCG
 | `kmod_init` | 0.87–0.89 s | 0.51–0.60 s |
 | `saf_ingest`（`KmodSafIngest` 解析入池完成） | 1.17–1.21 s | 0.56–0.66 s（中位 0.61 s） |
 | `kmod_boot_done`（BOOT 模块加载完成） | 4.69–4.86 s（中位 4.78 s） | 3.58–3.91 s（中位 3.73 s） |
-| `desktop_ready` | 25.7–31.0 s（旧测） | 23.1–26.3 s |
-| 串口日志量 | 975–978 行 / 72,504–72,766 B，`[kmod]` 416 行 | 508–509 行 / 36,647–36,877 B，`[kmod]` 9 行 |
+| `desktop_ready` | 25.7–31.0 s（旧测） | 23.1–26.3 s（上一轮口径，非最新） |
+| 串口日志量 | 975–978 行 / 72,504–72,766 B，`[kmod]` 416 行 | 508–509 行 / 36,647–36,877 B，`[kmod]` 9 行（上一轮口径） |
 
 > 注：`desktop_ready` 受宿主 CPU 调度与 QEMU TCG 波动影响明显，不作为单一性能结论。
 > 内核侧改善为 SAF ingest 从 1.17–1.21 s 降至 0.56–0.66 s（中位 -48%）、`kmod_boot_done`
@@ -127,3 +129,9 @@ Windows 11 宿主机 WSL2 Ubuntu 24.04，QEMU `-machine q35 -cpu max` 默认 TCG
 > 主机 `saf_test` 为 196 checks / 0 failures，CTest 23/23 全部通过。
 > 性能优化的完整背景（模块加载路径、DEBUG 门控对自检/demo 的影响）见
 > [kernel-modules.md](kernel-modules.md)、[architecture.md](architecture.md)。
+
+> **提速轮次最新口径**：提交 `7335f9ac` / `f58733f6` 之后，`desktop_ready` 宿主墙钟中位
+> 2.266 s、total 中位 2.288 s，guest `[perf] desktop ready` 745–880 ms，串口日志
+> 108 行 / 5.7 KB；改善主要来自启动安静模式与只读 ELF 镜像缓存，机制与分轮历史基线见
+> [boot-speed-2026-12.md](boot-speed-2026-12.md)。上表的体积/`.ko` 数量与 ingest 里程碑
+> 范围仍为 SAF 扁平化轮次记录，未被新一轮改动推翻。

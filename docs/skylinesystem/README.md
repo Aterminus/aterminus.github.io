@@ -7,11 +7,16 @@
 
 这里的每条结论都对过 `kernel/`、`boot/` 和 `tools/` 下的源码，不是抄来的文案。注释里写着 `v3 FIX` 的地方，是真的坏过一次，修到第三回才对。
 
+最近一轮（2026-12 / 2027-01）的启动提速、安静模式、ELF 只读镜像缓存、自旋锁诊断与桌面 Task View hover 改造见 [boot-speed-2026-12.md](./boot-speed-2026-12.md)、[lock-diagnostics.md](./lock-diagnostics.md) 与 [desktop-features.md](./desktop-features.md) §18.5–18.6。
+
+![Task View 悬停程序鸟瞰图](./taskview-02-hover.png)
+
 ## 文档地图
 
 | 文档 | 内容 | 对应源码 |
 |---|---|---|
 | [architecture.md](./architecture.md) | 分层、目录结构，从 SkylineBoot 到第一个 ELF 的启动顺序 | `boot/`、`kernel/src/arch/x86_64/init.cpp` |
+| [boot-speed-2026-12.md](./boot-speed-2026-12.md) | 2026-12 启动提速轮次实测台账：24.8 s→约 2.3 s（中位 desktop_ready 2.266 s / total 2.288 s，guest 745–880 ms）、启动安静模式 `g_log_boot_quiet` 与 `klog_keep_sub` 白名单（含 Welcome 行与门禁行）、串口日志 108 行 / 5.7 KB、ELF 只读镜像缓存、aarch64 CI 白名单修复、运行截图与同轮改动导航 | `kernel/src/klib/kprintf.cpp`、`kernel/src/elf/elf_image.cpp`、`programs/desktop/loader.cpp`、`programs/desktop/main.cpp` |
 | [skylineboot.md](./skylineboot.md) | SkylineBoot 引导器：BIOS stage1/stage2 与 UEFI `BOOTX64.EFI`、SBP v1 协议、Multiboot1/2、配置与镜像构建、验证矩阵与已知边界 | `boot/`、`kernel/include/boot/skyboot.h`、`tools/mkfat.c`、`tools/mkbootdisk.c` |
 | [kernel-pagemap-lock-stall.md](./kernel-pagemap-lock-stall.md) | **回归修复**：CPU 0 卡在 sys_load 的 kernel_pagemap->vma_lock；地址解码、IRQ/抢占根因、KpmIrqGuard 修复与 churn/smoke/DOSVM 验证 | `kernel/src/arch/x86_64/vmm/vmm.cpp` |
 | [module-implementation-migration.md](./module-implementation-migration.md) | **实现文件 → .ko**：MCR manifest、跨 `.ko` 符号表、provider 优先的分级装载、4K 对齐、搬走的驱动/输入矩阵、验证 | `kernel/modules/mcr/`、`kernel/Makefile`、`governance.cpp` |
@@ -30,6 +35,7 @@
 | [x11-wayland.md](./x11-wayland.md) | X11 / Wayland 协议兼容层：标准 AF_UNIX 套接字上的真实 X11 Core / Wayland wire 子集，服务端经 335 建窗合成，槽 402 tool_id 2..5 拉起 x11_server/wayland_server/x11_demo/wayland_demo，SCM_RIGHTS 共享 memfd，协议子集清单与已知边界 | `SSFL/gui/x11/`、`SSFL/gui/wayland/`、`SSFL/module/ssfl_proc.cpp`、`programs/desktop/synthesizer/linux_gui.cpp` |
 | [license.md](./license.md) | 许可证总览：内核源码 `GPL-2.0-only WITH LicenseRef-Skyline-Kernel-Linking-Exception`、链接例外的边界、哪些第三方文件保持原许可、SPDX 检查与构建验证 | `LICENSE`、`LICENSES/`、`README.md`、`tools/check_spdx.c` |
 | [scheduler.md](./scheduler.md) | EEVDF 放置（START_DEBIT、±2S lag、加权虚拟截止期、avg-cap 预算）、AUTO/RIP/PMU 进度反馈、唤醒抢占与延迟计数器、定时器重装 + HPET 细粒度时钟、tick 空档/慢 syscall 与停滞诊断、负载均衡 | `kernel/src/arch/x86_64/schedule/` |
+| [lock-diagnostics.md](./lock-diagnostics.md) | 自旋锁诊断：trylock 成功路径持锁记录补齐（`spinlock_note_trylock_acquired`）、解锁时长持锁告警（约 100 ms、最多 6 条、4 地址去重）、停滞转储的 AB-BA 锁序环标注（只检测不强制） | `kernel/src/klib/klib.cpp`、`kernel/src/klib/stallwatch.cpp`、`kernel/src/arch/x86_64/schedule/sched.cpp` |
 | [pmu.md](./pmu.md) | 架构 PMU：CPUID.0AH 解码、固定计数器编程、per-CPU 延迟初始化、自检/回退、宿主机解码测试 | `kernel/src/arch/x86_64/pmu/`、`tests/pmu/` |
 | [memory.md](./memory.md) | 四级页表、大页与 CoW、SLUB 内核堆、per-CPU 缓存、批量 TLB shootdown、W^X | `kernel/src/arch/x86_64/vmm/`、`kernel/src/mem/` |
 | [smp.md](./smp.md) | AP 拉起、per-CPU 数据段、GS 基址、XSave、SMAP/SMEP | `kernel/modules/x86_64/smp/smp.cpp` |

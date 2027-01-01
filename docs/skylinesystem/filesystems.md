@@ -53,6 +53,17 @@ NVMe / AHCI / USB MSC（ATA/ATAPI/RAM disk 未注册）
 - 挂载时清掉 `INCOMPAT_RECOVER` 标志并把 `s_state` 置为 1，卸载时写回超级块、组描述符和两份位图。
 - `skyext4_format(dev, blocks)` 是原创的格式化器，只给宿主测试和镜像冒烟用，不参与正常启动路径。当前格式化器固定 4096 字节块、256 字节 inode，最多 64 个块组；总块数至少 64 且要求是 8 的倍数，否则块位图末尾那半个字节的有效位会被 e2fsck 当成填充区。格式化默认写 `metadata_csum` 与 `CSUM_SEED`，主/备份超级块、组描述符、两份位图、根 inode 和根目录尾都带校验和。
 
+#### 2.1.1 `skyext4_read` 读路径与块内偏移
+
+源码 `kernel/modules/common/fs/skyext4/skyext4_file.cpp` 的 `skyext4_read()`。
+
+- **读起点与块内偏移**：每轮先算 `pos = f->fpos + done`、`lb0 = pos / BS`、`off = pos % BS`；`seed = inode_block_seed(mp, f->inode, f->inode_generation)` 在循环外只取一次（旧实现每块 inline 重算）。`map_logical()` 映射出 `phys0`/`unw0`，返回 `<0` 直接按 I/O 错误中止。
+- **洞 / 未写块**：`mr != 0 || phys0 == 0 || unw0` 时，把当前块内 `off` 起的部分按 `BS - off`（不超过剩余请求长度）清零，`done` 推进后继续下一块；稀疏洞读仍返回全零。
+- **连续段批量读**：映射成功后向后探测连续段，`run` 从 1 起，逐块查 `nlb = lb0 + run`：映射错误按 I/O 错误退出；洞/未写块、物理块不连续（`nphys != phys0 + run`）或越 EOF（`nlb * BS >= f->fsize`）就中断探测。一段连续物理块一次 `mb_read(mp, phys0, run, batch)` 读入暂存区。
+- **偏移拷贝语义（修复点）**：`batch[0]` 对应块 `lb0` 的块首，调用方从块内偏移处取数：`batch[off + j]` 对应 `f->fpos + done + j`；本次消费长度是 `span = run*BS - off`，再夹到 `want - done`，`memcpy` 从 `batch + off` 起。非块对齐读起点如果按暂存块首起算、没扣掉 `off`，返回字节会整体错位——这是批量读路径必须守住的块内偏移语义；洞块分支同样只清 `BS - off` 而不是整块。
+- **当前降级口径**：`SKY_READ_BATCH_BLKS = 1`（注释设计值 8 块 = 32 KiB 暂存，覆盖绝大多数可连续映射的 extent；该宏是隔离实验开关，置 1 即退回单块读，等价原始逐块路径）。当前构建 `run` 恒为 1，批量合并路径已落地但暂未放开多块。
+- 边界：连续段探测只认「逻辑块连续 + 物理块连续（`phys0+r`）+ 未越 EOF」，不连续的 extent 边界自然断开逐块处理；`mb_read` 失败返回 `SK_E_IO`，已读出的部分按 `done` 推进文件偏移与 `rcnt`。
+
 内核适配层 `ext4_api.cpp` 维护 16 个设备上下文槽位，向 `HMapS_MP` 注册 `FS_EXT4` 挂载点，提供 `ext4_kernel_init/umount`、`mount_point_stats`、`fopen2/fclose/...` 和 `IdentifyExtx` 探测入口。新增的 `ext4_stat/truncate/unlink/rmdir/rename/link/symlink/readlink/chmod/chown/utimens/set_clock` 全部用 `SkyFsLock g_skyext4_lock` 包住，并把核心返回的正 errno 转成负 errno。
 
 当前边界：日志重放不在核心范围内；旧的无 `metadata_csum` 卷继续兼容。分配器目前跳过带 `BG_INODE_UNINIT`/`BG_BLOCK_UNINIT` 标志的块组，只用已初始化块组。真实 `mkfs.ext4` 镜像由 CI 的宿主联调步骤创建并做 `e2fsck -fn` 交叉校验；开发机这边用自带格式化器加 e2fsck 覆盖，并用 e2tools 灌盘验证内核挂载和桌面启动。

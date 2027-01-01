@@ -195,7 +195,7 @@ table 写法的可选覆盖字段：`bar_position`（`"top"` / `"bottom"`）、`
 - 命中测试与控制键矩形统一用 `SkyCtrlRect`，绘制和点击不会因为换边而错位；
 - `synthesizer/wm_client.cpp` 的 `wm_client_apply_policy()` 在策略切换后重算所有客户端窗口的最大化/贴靠几何与 chrome 缓冲。
 
-每次执行 Lua 主题（包括 Settings 里重新加载）都会先调用 `SkyPolicyReset()`，再运行脚本。因此没写 `set_desktop_policy` 的旧主题会自动回到默认 Windows 形态；`theme_macos.lua`、`theme_windows.lua` 分别显式切到对应预设。
+每次执行 Lua 主题（包括 Settings 里重新加载）都会先调用 `SkyPolicyReset()`，再运行脚本。因此没写 `set_desktop_policy` 的旧主题会自动回到默认 Windows 形态；`theme_macos.lua`、`theme_windows.lua` 分别显式切到对应预设。当前默认脚本 `programs/desktop/desktop.lua` 显式调用 `sky.set_desktop_policy{ shell = "windows", bar_position = "bottom" }`：Windows 形态在脚本层明确钉在底部任务栏，不依赖预设默认值；顶部菜单栏只在 macOS 主题脚本里切换。
 
 用户手动拖拽底栏得到的布局由持久化覆盖层保存（主路径 `/mp/desktop_shell.cfg`，兜底 `/tmp/desktop_shell.cfg`）：`bar_pos=top|bottom` 与 `entry_order=console,Notepad,...`。主题脚本仍可写 `entry_order = { ... }` 作为预设顺序，但每次脚本执行结束后 `SkyPolicyApplyPersistOverrides()` 会把用户保存的 `bar_pos` 回写覆盖；条目显示顺序由 `SkyPolicyOrderMap()` 在收集窗口时按保存顺序重排，仍存在的条目保序、新窗口追加末尾、已关闭窗口的键丢弃，因此切换 Windows/macOS/其它主题不会丢失用户拖拽布局。保存格式损坏或文件缺失时自动回退主题预设，不阻断桌面启动。
 

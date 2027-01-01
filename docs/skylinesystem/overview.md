@@ -46,6 +46,16 @@
 > 下内核 ELF 直启已实测通过，串口可见两条启动里程碑与定时器 tick 递增；SMP 多核从核拉起、
 > 用户态、文件系统与网络尚未接入。架构细节、构建/冒烟命令与未完成项见 https://aterminus.github.io/docs/skylinesystem/aarch64 。
 
+> **近期进展（2026-12 / 2027-01）**：启动耗时从约 24.8 s 压到约 2.3 s（QEMU TCG 宿主墙钟中位
+> `desktop_ready` 2.266 s / total 2.288 s，guest `[perf] desktop ready` 745–880 ms，预算 ≤5 s）；
+> 启动安静模式 `g_log_boot_quiet` 与 `klog_keep_sub` 白名单保留门禁/错误行（含 `Welcome to the SkylineSystem`
+> 欢迎里程碑，修复 aarch64 CI），串口日志收缩到 108 行 / 5.7 KB；只读 ELF 镜像缓存让 libsky/luajit 不再重复读盘；
+> kmod 两段式并行加载（`mp_mailbox` / AP 只读 ELF prep / BSP 串行治理提交，42 requested / 42 ready / 0 failed）；
+> TLB shootdown 批量 IPI/批量 flush、PCID 代际 lazy flush-on-attach、active-only ACK 与 1000 ms 超时；
+> per-thread `eco_override` / `thread_effective_eco` 修复 SSFL 402 异步 spawn 竞态；自旋锁 trylock 持锁记录、
+> 长持锁告警与 AB-BA 环标注；桌面默认底栏 `bar=bottom` 与 Win11 风格 Task View 悬停/固定鸟瞰图。
+> 详见[启动与性能实测台账](./boot-speed-2026-12.md)、[自旋锁诊断](./lock-diagnostics.md) 与[文档索引](../README.md)。
+
 > 一句话速览：SkylineSystem 是个业余的 x86_64 SMP 系统，内核和用户态都走自有语义，
 > 自带 deadline 调度器、CPU 并行软件合成器 + 窗口管理器、4 级页表与 CoW、
 > ext4 与 lwIP 网络栈，以及一套私有契约的动态内核模块：Tier 0 固定，41 个组件

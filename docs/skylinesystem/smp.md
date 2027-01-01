@@ -27,6 +27,7 @@ smp_init()  (在 BSP 上)
 ```text
 切到 kernel_pagemap
   → GDT::Init(logical_id) + idt_reinit(logical_id)
+  → mp_mbox_setup_cpu(logical_id)（挂上 MP_MBOX_VEC=50 邮箱 handler）
   → 拿 smp_lock，填 cpu_t：self/id/lapic_id，初始化 cslab 空闲链
   → wrmsr KERNEL_GS_BASE / IA32_GS_MSR = cpu_t*   ← this_cpu() 的根基
   → LAPIC::Init + InitTimer
@@ -49,7 +50,7 @@ smp_init()  (在 BSP 上)
 
 - `smp_started` 置位之后，`this_cpu()` 就是 `movq %%gs:0, %0`。GS 基址在 AP 启动时写进 `IA32_GS_MSR`，所以每个核读自己的 `cpu_t*`，不用锁也不用数组下标。
 - `smp_started` 之前的最早期启动里，它返回 `bsp_cpu`。
-- per-CPU 数据：`dyn_ctx[]`（调度反馈统计）、`per_cpu_steal_throttle[]`、`per_cpu_steal_cursor[]`、`g_tlb_batch[]`、`cslab`（SLAB 空闲链）、`file_cache`。
+- per-CPU 数据：`dyn_ctx[]`（调度反馈统计）、`per_cpu_steal_throttle[]`、`per_cpu_steal_cursor[]`、`g_tlb_batch[]`、`cslab`（SLAB 空闲链）、`file_cache`、`last_pm`/`last_tlb_gen`（TLB lazy flush-on-attach 的本核私有记录，见 [memory.md](memory.md) 第 3.2 节）。
 
 ## 3. 特性检测与回退
 
@@ -70,6 +71,17 @@ smp_init()  (在 BSP 上)
 - 每个 CPU 有自己的三级定时轮 `tv1/tv2/tv3`。`timer_cpu` 字段记着一个线程的定时器归哪个核，线程被偷或被推时跟着更新，定时器不会在旧核上过期。
 - SCHED_VEC 是调度 IPI 向量；`LAPIC::IPI` 和 `IPIOthers` 驱动跨核调度。
 - IOAPIC 把 GSI 路由到指定的 LAPIC。PIT GSI0 重定向到 BSP 上的 32 号向量，见 [architecture.md](architecture.md)。
+
+### 5.1 启动期 AP 并行邮箱（mp_mailbox）
+
+源码：`kernel/include/arch/x86_64/smp/mp_mailbox.h`、`kernel/modules/x86_64/smp/mp_mailbox.cpp`；装配点在 `kernel/modules/x86_64/smp/smp.cpp`（`smp_init()` 里 `mp_mbox_init()`、`smp_cpu_init()` 里 `mp_mbox_setup_cpu()`）。
+
+- **用途**：`KmodBootLoad` 在 sti 前、调度器/内核线程尚未上线时运行，AP 在 `smp_init()` 拉起后进入 `sched_idle` 空闲循环。这条邮箱提供一条不依赖调度器线程的多核 worker 通道，把启动期 kmod 的只读/纯计算工作项投到在线 AP 上执行（两段式并行的 AP 侧，见 [kernel-modules.md](kernel-modules.md)）。
+- **向量**：`MP_MBOX_VEC = 50`。IRQ 占 `0x20..0x3F`，`SCHED_VEC=48`、`TLB_FLUSH_VEC=49`、DOSVM `0xF0`，50 空闲；通用 idt_irq_handler 对 `0x20..0x3F` 统一 EOI，本 ISR 不自行 EOI。
+- **工作模型**：BSP 把一批工作项挂到全局共享批次（`mbox_n`/`mbox_next`/`mbox_done`/`mbox_fn`/`mbox_arg`），向所有在线 AP 发 `MP_MBOX_VEC` IPI；AP 在邮箱 ISR 中断上下文里从原子计数器 `mbox_next` 取下标（`__atomic_fetch_add` 工作窃取，每项恰好执行一次），跑完批次后 `mbox_done` 回执 +1；BSP 自旋等回执数 == 在线 AP 数后返回，随后拆臂（`mbox_n=0`、清函数指针）。
+- **工作项契约（MP-safe）**：不得获取治理/座位/syscall 全局注册表自旋锁后阻塞；不得在没有 BSP 串行提交保护的情况下改动模块全局表；允许只读解析镜像、纯计算、只写本条目私有存储；不要求可分配堆，不确定就不要在 fn 里 `kmalloc/kfree`。
+- **降级路径**：`mp_mbox_online_aps()` 统计在线 AP（不含 BSP，跳过下线核）；SMP 未拉起或没有 AP 时，`mp_mbox_run_parallel()` 直接在 BSP 上串行跑完所有项，语义与并行版本逐项等价。
+- **边界**：本模块只依赖 Tier0 的 smp 表 / LAPIC IPI / IDT 装配，不触碰调度器、模块治理注册表或堆分配策略；BSP 等待是有界忙等（批次耗尽即返回），治理事务的单写者语义仍由 BSP 串行提交保证。
 
 ## 6. 亲和性
 

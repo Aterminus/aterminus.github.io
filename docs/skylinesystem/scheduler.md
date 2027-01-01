@@ -21,6 +21,14 @@
 
 `Pick()` 在有资格的实体（`vruntime <= avg_vruntime`）里取虚拟截止期最早的；一个都没有时退到全场截止期最早的那个。
 
+### 1b. 线程级 eco 行号覆盖（`eco_override`）
+
+`thread_t`（`kernel/include/arch/x86_64/schedule/sched.h`）带一个 `uint32_t eco_override` 字段，作为进程级 `proc_t::eco` 之外的线程级临时行号覆盖：
+
+- **编码**：`0` = 未覆盖，系统调用路由仍用所属进程的 `proc->eco`；非 `0` 时编码为 `eco + 1u`（行号 0 也要可覆盖，所以做 +1 编码）。字段零初始化即为「无覆盖」——线程创建点 `memset` 清零整个 `thread_t`，不需要显式构造。
+- **取值**：内联函数 `thread_effective_eco(const proc_t *p, const thread_t *t)` 优先返回线程覆盖值（解码后），否则返回进程 `eco`；线程或进程指针为空时退回 0。
+- **用途**：SSFL 的原生行 400/402 端口在调用线程上临时借用外部行（eco=1）执行 `sys_load`，让新子进程继承 eco=1；覆盖只对本线程可见，不破坏进程级 eco 语义。分派与加载路径规则见 [syscall.md](syscall.md)，竞态根因与修复见 [ssfl-linux.md](ssfl-linux.md)；启动时序侧的并行改动见 [boot-speed-2026-12.md](boot-speed-2026-12.md)。
+
 ## 2. 进度反馈（默认 AUTO → 有 PMU 就用，没有就关）
 
 `sched_feedback_mode` 默认 AUTO：PMU 可用就是模式 2（PMU），否则模式 0（纯 EEVDF）。原版 QEMU/TCG 不暴露 PMU，所以跑的是纯 EEVDF；`tests/pmu/` 里打过补丁的 QEMU 8.2.2 TCG 模型在没有硬件的情况下练模式 2。RIP 是模式 1，只在显式强制时才用。

@@ -29,10 +29,42 @@ SLUB / SLAB（mem/heap）    小对象内核堆 kmalloc(16..1024B)
 
 ## 3. TLB shootdown
 
+源码：`kernel/src/arch/x86_64/vmm/vmm.cpp`（`LazyTLB` 命名空间）、`kernel/include/arch/x86_64/vmm/vmm.h`（`pagemap_t`）、`kernel/include/arch/x86_64/smp/smp.h`（`cpu_t` 的 `last_pm`/`last_tlb_gen`）。向量：`SCHED_VEC=48`、`TLB_FLUSH_VEC=49`（`SCHED_VEC + 1`）。
+
+### 3.1 批量上下文
+
 - per-CPU 批量上下文在 `g_tlb_batch[MAX_CPU]`。同一个临界区里的失效会攒起来，提交时每个目标 CPU 只收一条 IPI。
-- 批量溢出时降级成一次整页表刷，不是逐页回退。早先的文档写反了。
-- `DestroyPM` 释放 pagemap 之前会等各远端的 shootdown 队列排空。这个等待是简版：自旋上限加日志。per-CPU 完成计数没做，所以窗口只是缩小，没有关上。
-- PCID 路径下 `cpus_with_tlb` 只增不减，一次失效会广播给所有曾经跑过这个地址空间的内核。这就是离「不制造 IPI 风暴」的理想还差的口气。
+- 批量溢出时降级成一次整 pm 失效（type 2），不是逐页回退。早先的文档写反了。
+- 每条 shootdown 请求带发起方 CPU 编号，远端服务完显式 `DoAck` 递减本核 `shootdown_acks`，等待方等的是显式 ACK 而不是看队列是否排空；另有 `shootdown_ack_mask` 记未应答核位图。ACK 计数是饱和递减（只在 >0 时 CAS 减），迟到 ACK 变成无害空操作，不会把计数减成负数让下一轮白等。
+
+### 3.2 代际与 lazy flush-on-attach（PCID）
+
+`pagemap_t` 新增 `tlb_gen`（TLB 失效代际），`cpu_t` 末尾追加 `last_pm` / `last_tlb_gen` 两条本核私有记录（只在本核 `OnAttach` 读写，与 `pagemap` 当前在跑的 pm 不同）：
+
+- 任何可能让远端/非本核条目陈旧的改动（整 pm 失效、COW 只读化、批量释放）之后，`BumpGen(pm)` 把 `tlb_gen` 原子加 1；新 pagemap 创建时 `tlb_gen = 0`。
+- `OnAttach(pm)`：本核上次挂到的 pm 与当前不同，或本 pm 在本核离开期间代际被推进过，就先在本地把该 pcid 的整 pm 条目刷掉（`LocalFullFlush(pm)`）再跑；随后记下 `last_pm`/`last_tlb_gen`，并把本核写进 `cpus_with_tlb`。这样一个没在跑本 pm 的核即使没收到早退的远程失效，重新挂回本 pm 前也不会命中陈旧条目。
+- `OnDetach` 在无 PCID 路径下把本核从 `cpus_with_tlb` 清掉；PCID 路径下不清。
+
+### 3.3 两级屏障：保守全量 vs active-only
+
+屏障分两条路径，`vmm.h` 分别声明为 `ShootdownFence` / `ShootdownFenceActive`，实现是同一个 `Fence(pm, active_only)`：
+
+- **保守路径 `ShootdownFence`（`active_only=false`）**：用于 `DestroyPM`——pm 自身页与页表要回收。对每个在线核都发整 pm 失效并等 ACK，返回时保证无远端仍持有指向本 pm 的陈旧条目。
+- **active-only 路径 `ShootdownFenceActive`（`active_only=true`）**：用于页释放、COW 只读化等 pm 仍存活的路径。只对**当前正在跑本 pm 的核**（`t->pagemap == pm`）等 ACK；其他核照样下发整 pm 失效但 fire-and-forget，不计入等待。非 active 核即使晚到，陈旧条目由 3.2 的 OnAttach lazy flush 兜底；PCID 标签下，被释放的物理页交给别的 pm 也不会和本 pm 的旧条目撞车。
+- 批量提交（`BatchCommit`）里的逐条 inval 与批量溢出整 pm 失效，同样只对 active 核等 ACK。这条路径避免了 TCG 争核下串行等一个忙核的 ACK——那是之前 100 ms 超时降级、桌面被拖慢的主因。
+
+### 3.4 ACK 超时与降级
+
+- `TLB_ACK_TIMEOUT_MS = 1000`、`TLB_ACK_MAX_SPINS = 10_000_000`（早先为 100 ms / 100 万次自旋）。判死阈值抬高到 1000 ms：active-only 屏障已把等待面压到真正跑本 pm 的核，忙但活着的核在 1 s 内基本都能回 ACK，不再每 100 ms 误判一次；真正挂死的对端仍由自旋上限兜底退出，不会无限期卡住本核。
+- 等待期间开中断，每 5 ms 对仍未应答的核重发一次 IPI（防同向量屏蔽丢掉的唤醒）；判定超时前最后再 `DrainLocal` 一次本核队列，避免把刚到的 ACK 误判成丢失。
+- 队满兜底（`PutLocked` 超时）：旧请求逐条 `DoAck` 销账，ACK 计数与诊断掩码位一并清掉，不残留诊断位；替换项是 type 3 全局 TLB 刷新，覆盖前面被丢弃的逐条 inval，不留陈旧 TLB。
+- 超时后降级为 async：计数/掩码清零，打一条限流的 KERR（10 s 内最多一条，附累计与抑制条数）。这是记账层面的降级，失效动作本身已在 `DrainLocal` 执行完。
+
+### 3.5 仍在的边界
+
+- `cpus_with_tlb` 在 PCID 路径下只增不减，一次失效仍会广播给所有曾经跑过这个地址空间的内核；这是离「不制造 IPI 风暴」的理想还差的口气。
+- active-only 屏障的正确性依赖 3.2 的代际 lazy flush 与 PCID 标签隔离；无 PCID 环境下的兜底语义以 `OnDetach`/位图清理为准。
+- 阻塞等 ACK 的时钟口径用 `PIT::MonotonicMS()`（TSC 优先，不受 IF 影响），配套自旋计数下限；冻钟场景与 `WaitForThreadOffCpu` 之类退出路径的规矩见 [smp.md](smp.md) 第 7 节。
 
 ## 4. PMM：物理页
 

@@ -231,6 +231,35 @@ plan(镜像池闭包+拓扑序) -> prepare(每个镜像: 布局/拷贝/重定位
 约束：init/exit/quiesce/drain 回调不得在持治理锁时调用（避免模块内再入公共 API 死锁）；
 init 有看门狗预算（默认 500ms），超预算即失败回滚（`stats.budget_exceeded`）。
 
+### 9.1 启动期两段式并行加载（Kahn 分层 + AP 只读 prep）
+
+入口 `KmodBootLoad()`，源码 `kernel/src/arch/x86_64/kmod/kmod_core.cpp`；治理事务在 `kernel/src/arch/x86_64/kmod/governance.cpp`。并行通道是 SMP 邮箱，见 [smp.md](smp.md) 第 5.1 节。
+
+**先分层，再按层两段提交。** 引导期所有 BOOT 模块在 `KmodBootLoad` 内由 BSP 单线程提交（治理层是单写者事务模型）。先把整张 boot 图按 provider 依赖切成 Kahn 层次：
+
+- 规划表 `boot_plan_node`（`g_boot_plan[KMOD_MAX_IMAGES]`）：`img`（`g_kmod_images` 下标）、`level`（从 1 起）、`dep[]`/`n_dep`；依赖名段经 `KmodElfForEachDep()`（`kernel/include/kmod/kmod_internal.h`）遍历 `.kmod_dep_names` 收集。
+- 层次计算：`level[node] = 1 + max(level[provider in pool])`；不在池内的 provider（内核内置 / 已驻留 / kernel 导出）视为就绪，不向上推层。层内按 `(level, 原索引)` 稳定排序得到提交顺序。
+- 层摘要日志：`[kmod] boot layer %u: %u module(s)`，随后逐模块打 `  L%u  %s`。同一层内的模块互不构成依赖边，是将来治理层具备 MP 安全性后可并行提交的候选集；**当前提交顺序仍按层序、层内 BSP 串行**，单写者事务与失败回滚语义不变。
+
+**两段式（每层各一轮，先 prep 后提交）：**
+
+1. **AP 并行只读 prep（先）**：同层尚未提交的模块经 `mp_mbox_run_parallel(layer_n, boot_prep_worker, nullptr)` 投到在线 AP。worker `boot_prep_worker` 只对镜像 blob 做只读 ELF 前置解析（依赖名段遍历，栈上 `ParseCtx`，不分配堆、不取治理锁），结果写进本条目私有记录 `g_boot_prep[i]`（`plan_idx`/`cpu_id`/`dep_count`/`parse_rc`/`cycles`）。这一步与规划阶段的依赖扫描同源，作为提交前的并行预热/校验。
+2. **BSP 串行治理提交（后）**：`KmodGovLoad(name, nullptr, KMOD_LOAD_NORMAL)`，已在表中的模块跳过。注册表/导出表/堆/VMA/座位/syscall 仍是单写者，由 BSP 串行完成 prepare/commit/绑定/导出发布/init 回调。
+
+**日志口径（WARN 子串在启动安静模式白名单保留，见 [boot-speed-2026-12.md](boot-speed-2026-12.md) 第 3.2 节）：**
+
+- 每模块 prep：`[kmod] WARN par-prep cpu=%u mod=%s deps=%u rc=%d t=%llu cyc`（执行 prep 的核、依赖数、解析返回值、TSC 周期）。
+- 每层汇总：`[kmod] boot layer %u: prep ap=%u items=%u t=%llu cyc`（在线 AP 数、本层项数、prep 耗时周期）。
+- init 执行点：`KmodCallInit()`（`governance.cpp`）记录执行 init 的 CPU 与 TSC 周期，打 `[kmod] WARN init cpu=%u mod=%s t=%llu cyc`；治理提交当前仍为 BSP 串行。
+- 兜底重试：解析后置 provider（如 `ssfl_linux` ← `syscall_proc` 的 `sys_load/sys_launch`）沿用原有多轮语义，一轮轮重试直到全部就绪或某轮无进展。
+- 收尾：`[kmod] boot load: %u requested, %u ready, %u failed`，其中 `ready = requested - failed`；实测串口记录 `42 requested, 42 ready, 0 failed`。
+
+**边界：**
+
+- AP 工作项必须满足邮箱的 MP-safe 契约（不阻塞取治理锁、不改全局表、只读/纯计算/写私有存储、不依赖堆分配）；
+- 无在线 AP 时 `mp_mbox_run_parallel` 自动退化为 BSP 串行，语义等价；
+- 并行的只是只读 prep，治理提交、init 回调与回滚路径没有并行化；层内并行提交要等治理层 MP 化。
+
 ## 10. 热替换（quiesce / 状态迁移 / 原子切换 / 看门狗 / 失败回退）
 
 1. prepare：加载新版镜像并校验（旧实现保持在线）；

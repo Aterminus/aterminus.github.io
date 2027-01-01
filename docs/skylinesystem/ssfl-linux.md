@@ -9,7 +9,7 @@ SSFL 是一个独立仓库（[Aterminus/SSFL](https://github.com/Aterminus/SSFL)
 
 ## 二维全局系统调用表
 
-内核在 `syscall_registry.cpp` 里维护 `g_eco_syscall_table[KMOD_ECO_MAX][KMOD_ECO_SYSCALL_MAX]`，16 行 eco、每行 512 个槽。进程描述符 `proc_t::eco` 直接作为行号，`syscall_handler` 一律把完整的 `syscall_frame_t` 交给 `KmodEcoDispatch(eco, frame)`，按 `frame->rax` 查对应列，没有第二条分发路径。
+内核在 `syscall_registry.cpp` 里维护 `g_eco_syscall_table[KMOD_ECO_MAX][KMOD_ECO_SYSCALL_MAX]`，16 行 eco、每行 512 个槽。进程描述符 `proc_t::eco` 是进程级行号；实际分派时由 `thread_effective_eco` 取值——线程级 `eco_override` 覆盖优先，否则用 `proc_t::eco`。`syscall_handler` 一律把完整的 `syscall_frame_t` 交给 `KmodEcoDispatch(eco, frame)`，按 `frame->rax` 查对应列，没有第二条分发路径。
 
 `eco=0` 是 Skyline 原生行：固定契约槽 0 到 63 和动态命名空间槽 128 到 511 查表时落到治理哨兵，再进入 `KmodSyscallEntry(frame)` 查治理注册表，沿用模块 epoch 保护、能力校验和 `-ENOSYS`/`-EAGAIN` 语义。32 号是 `sched_ctl`，33 号是 `SYSCALL_ECO`，其余保留槽没有实现。
 
@@ -40,9 +40,9 @@ SSFL 不再注册 239 个动态直连槽，也没有 511 网关和 `rbx` 转存�
 
 ### eco 编号路由
 
-每个进程描述符 `proc_t` 里有一个 `eco` 字段，默认 0，含义是二维全局系统调用表的行号：0 使用 Skyline 原生行，1 使用 SSFL 整行注册的 Linux 兼容行。内核 `syscall_handler` 在完成用户 RIP 合法性检查后，无论 eco 是 0 还是非 0 都调用 `KmodEcoDispatch(current->eco, frame)`；`eco=0` 行里的治理哨兵继续把调用送进 `KmodSyscallEntry(frame)`，`eco=1` 行直接调用 SSFL 表项。
+每个进程描述符 `proc_t` 里有一个 `eco` 字段，默认 0，含义是二维全局系统调用表的行号：0 使用 Skyline 原生行，1 使用 SSFL 整行注册的 Linux 兼容行。内核 `syscall_handler` 在完成用户 RIP 合法性检查后，无论生效 eco 是 0 还是非 0 都调用 `KmodEcoDispatch(eco, frame)`（行号由 `thread_effective_eco` 取线程覆盖优先的值）；`eco=0` 行里的治理哨兵继续把调用送进 `KmodSyscallEntry(frame)`，`eco=1` 行直接调用 SSFL 表项。
 
-`SYSCALL_ECO` 是固定槽 33（在 32..63 调试保留区，不占 0..31 固定契约表）。`ssfl_linux.h` 提供 `ssfl_eco_get()`、`ssfl_eco_set()` 以及 `SSFL_ECO_NATIVE`/`SSFL_ECO_LINUX` 常量，它们只能在进程还是 eco=0 时使用。`fork` 复制父进程 `eco`，`sys_load` 创建的新进程继承调用者 `eco`，Linux 兼容进程 fork 或 exec 出来的进程继续从标量为 1 的行取调用。
+`SYSCALL_ECO` 是固定槽 33（在 32..63 调试保留区，不占 0..31 固定契约表）。`ssfl_linux.h` 提供 `ssfl_eco_get()`、`ssfl_eco_set()` 以及 `SSFL_ECO_NATIVE`/`SSFL_ECO_LINUX` 常量，它们只能在进程还是 eco=0 时使用。`fork` 复制父进程 `eco`，`sys_load` 创建的新进程继承调用者的生效 eco（线程覆盖优先），Linux 兼容进程 fork 或 exec 出来的进程继续从标量为 1 的行取调用。
 
 ## 覆盖范围
 
@@ -154,7 +154,13 @@ make check
 
 ## 原生启动槽
 
-模块导出三个原生行入口：槽 400 `ssfl_spawn_linux_entry` 接受宿主传入的 ELF 路径和参数，完成动态 ELF 重定向、辅助向量重写和 eco 切换；槽 401 `ssfl_wait_child_entry` 供原生宿主等待 Linux 子进程退出；槽 402 `ssfl_launch_tool_entry` 是通用外部工具入口，`tool_id=0` 表示 GCC 工具链。槽 402 在 SSFL 内部构造 `/mp/linux_ld.so`、`/mp/gcc`、编译参数和环境变量，把调用者临时切到 eco=1 执行 `sys_load`，写完辅助向量和 exe 路径后 `sys_launch` 并返回子进程 pid。参数数组和字符串放在 `VMM::Alloc` 的临时用户页里，加载完成立即释放。
+模块导出三个原生行入口：槽 400 `ssfl_spawn_linux_entry`（`ssfl_core.cpp`）接受宿主传入的 ELF 路径和参数，完成动态 ELF 重定向、辅助向量重写和 eco 切换；槽 401 `ssfl_wait_child_entry` 供原生宿主等待 Linux 子进程退出；槽 402 `ssfl_launch_tool_entry`（`ssfl_proc.cpp`）是通用外部工具入口，`tool_id=0` 表示 GCC 工具链。槽 402 在 SSFL 内部构造 `/mp/linux_ld.so`、`/mp/gcc`、编译参数和环境变量，写完辅助向量和 exe 路径后 `sys_launch` 并返回子进程 pid。参数数组和字符串放在 `VMM::Alloc` 的临时用户页里，加载完成立即释放。
+
+### 400/402 借用外部行的线程级覆盖（402 异步 spawn 竞态修复）
+
+这两个原生端口本身跑在原生行（eco=0）的调用线程上，但需要借用外部行（eco=1）执行 `sys_load`，让新子进程继承 eco=1。早先直接改写 `proc->eco`：在加载窗口内，同进程其它线程发出的原生系统调用（如 `mmap=14`）会被按进程级 eco 路由到 Linux 行（14 在 Linux 行是 `rt_sigprocmask`），表项不匹配，返回 `-EINVAL(-22)` 并打崩调用方；并发异步 spawn 时这个窗口被并行命中，竞态才暴露出来。
+
+修法是把进程级改写换成线程级覆盖：入口在调用线程上先保存 `saved_ov = self->eco_override`，再置 `self->eco_override = KMOD_ECO_EXTERNAL + 1u`（非 0 值编码为 eco+1，字段语义见 [scheduler.md](scheduler.md) 线程级覆盖一节）；`sys_load` 返回后立刻把 `eco_override` 恢复为 `saved_ov`。覆盖只对本线程可见，同进程其它线程仍按 `proc->eco` 路由，进程级 eco 语义不被破坏。`sys_load`（`kernel/modules/x86_64/syscall/exec.cpp`）内部用 `thread_effective_eco(caller, my_thread)` 取生效 eco：原生行（eco=0）仍只信任受信进程，非原生行允许递归加载；子进程 `parent->eco = eff_eco`，vperm 子掩码按生效 eco 与调用者现有 vperm 取交集，任何路径不提权。
 
 ## 真实 Linux GCC 实测
 
