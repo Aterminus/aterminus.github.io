@@ -1,6 +1,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Yo-yo-ooo -->
 <!-- SPDX-License-Identifier: MIT -->
 
+A Simple Computer Science Research Group
+
 # SkylineSystem
 
 SkylineSystem 是一个从零写起的 x86_64 操作系统：启动路径、调度器、虚拟内存、文件系统、网络栈、窗口合成器和应用都在同一棵树里。它不实现 POSIX/Linux ABI——接口按现代桌面系统的需要来设计，不从 Unix 继承。
